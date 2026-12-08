@@ -85,6 +85,11 @@
     if (node instanceof HTMLImageElement) {
       // Decode off the main thread so a big photo never blocks the scroll or the entrance.
       node.decoding = 'async';
+      // Only pictures near the viewport fetch, and at low priority: a photo-heavy article must not
+      // saturate the browser's per-origin connections and queue the next article's text behind a
+      // wall of slow proxy fetches.
+      node.loading = 'lazy';
+      node.setAttribute('fetchpriority', 'low');
       // Lazy-loading placeholders: a scraped page's `<img src="1x1.gif" data-src="real.jpg">` never
       // runs the script that swaps them, so without this the article is a column of blank boxes.
       // The sanitizer keeps `data-*`, which is what makes the real address recoverable here.
@@ -97,22 +102,37 @@
       const src = node.getAttribute('src');
       if (src) {
         if (/^https?:/i.test(src)) node.setAttribute('data-frss-original', src);
-        node.setAttribute('src', mediaUrl(src, mediaVia));
+        // Stashed rather than set: the text paints first, and an effect below attaches the real
+        // addresses once it has, so no image request races the article's entrance.
+        node.setAttribute('data-frss-src', mediaUrl(src, mediaVia));
+        node.removeAttribute('src');
       }
       const srcset = node.getAttribute('srcset');
-      if (srcset) node.setAttribute('srcset', proxySrcset(srcset));
+      if (srcset) {
+        node.setAttribute('data-frss-srcset', proxySrcset(srcset));
+        node.removeAttribute('srcset');
+      }
     }
     // `<picture>` sources carry images and need the same proxying; a media `<source>` (video/audio)
     // must NOT go through it, because the endpoint only serves images.
     if (node instanceof HTMLSourceElement && node.parentElement instanceof HTMLPictureElement) {
       const src = node.getAttribute('src');
-      if (src) node.setAttribute('src', mediaUrl(src, mediaVia));
+      if (src) {
+        node.setAttribute('data-frss-src', mediaUrl(src, mediaVia));
+        node.removeAttribute('src');
+      }
       const srcset = node.getAttribute('srcset');
-      if (srcset) node.setAttribute('srcset', proxySrcset(srcset));
+      if (srcset) {
+        node.setAttribute('data-frss-srcset', proxySrcset(srcset));
+        node.removeAttribute('srcset');
+      }
     }
     if (node instanceof HTMLVideoElement) {
       const poster = node.getAttribute('poster');
-      if (poster) node.setAttribute('poster', mediaUrl(poster, mediaVia));
+      if (poster) {
+        node.setAttribute('data-frss-poster', mediaUrl(poster, mediaVia));
+        node.removeAttribute('poster');
+      }
     }
   });
 
@@ -170,14 +190,37 @@
   const read = $derived(row?.is_read ?? detail?.entry.is_read ?? false);
   const readMins = $derived(detail ? readingMinutes(detail.entry.content_text) : 0);
 
-  // Cached images are already complete when they land in the DOM; mark them so they never sit at
-  // opacity 0 waiting for a load event that has already fired.
+  // The text paints first. The sanitizer leaves every media address stashed in `data-frss-*` with
+  // the element unloaded; two frames after the prose lands — one to lay out, one to paint — the
+  // addresses go on and the images fetch in the background, lazily and at low priority. Cached
+  // images can be complete the moment their src goes on; mark them so they never sit at opacity 0
+  // waiting for a load event that has already fired. (An img with no src also reports `complete`,
+  // hence the src check.)
   $effect(() => {
     void body;
-    if (!proseEl) return;
-    for (const img of proseEl.querySelectorAll('img')) {
-      if (img.complete) img.classList.add('is-loaded');
-    }
+    const prose = proseEl;
+    if (!prose) return;
+    let paint = 0;
+    const layout = requestAnimationFrame(() => {
+      paint = requestAnimationFrame(() => {
+        for (const el of prose.querySelectorAll('[data-frss-src], [data-frss-srcset], [data-frss-poster]')) {
+          for (const attr of ['src', 'srcset', 'poster']) {
+            const stashed = el.getAttribute(`data-frss-${attr}`);
+            if (stashed) {
+              el.setAttribute(attr, stashed);
+              el.removeAttribute(`data-frss-${attr}`);
+            }
+          }
+        }
+        for (const img of prose.querySelectorAll('img')) {
+          if (img.complete && img.hasAttribute('src')) img.classList.add('is-loaded');
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(layout);
+      cancelAnimationFrame(paint);
+    };
   });
 
   $effect(() => {

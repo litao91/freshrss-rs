@@ -438,6 +438,7 @@
                   src={fav.url}
                   alt=""
                   loading="lazy"
+                  fetchpriority="low"
                   onerror={(e) => {
                     (e.currentTarget as HTMLImageElement).style.display = 'none';
                   }}
@@ -457,6 +458,7 @@
                       src={mediaUrl(entry.thumbnail, entry.link)}
                       alt=""
                       loading="lazy"
+                      fetchpriority="low"
                       onerror={(e) => {
                         (e.currentTarget as HTMLImageElement).style.display = 'none';
                       }}
