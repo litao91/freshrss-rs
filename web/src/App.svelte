@@ -45,6 +45,23 @@
   let entryList: EntryList | undefined = $state();
   let readingPane: ReadingPane | undefined = $state();
 
+  /**
+   * The pane's module, fetched once. It stays out of the boot bundle — it pulls in DOMPurify, which
+   * the list never needs — but is warmed in idle time once the first page of rows lands, so the
+   * first article a reader opens does not wait on a chunk download before it can start fetching.
+   */
+  type PaneModule = typeof import('./components/ReadingPane.svelte');
+  let panePromise: Promise<PaneModule> | null = null;
+  function paneModule(): Promise<PaneModule> {
+    return (panePromise ??= import('./components/ReadingPane.svelte'));
+  }
+  let paneWarm = false;
+  $effect(() => {
+    if (paneWarm || entries.items.length === 0) return;
+    paneWarm = true;
+    requestIdleCallback(() => void paneModule(), { timeout: 2000 });
+  });
+
   /** The row the keyboard is on, which is not necessarily the one that is open. */
   let highlighted = $state<string | null>(null);
 
@@ -384,8 +401,8 @@
     />
 
     {#if view.selectedEntryId}
-      <!-- Loaded on first open, not at boot: the pane pulls in DOMPurify, which the list never needs. -->
-      {#await import('./components/ReadingPane.svelte')}
+      <!-- Warmed in idle time after the list lands; see `paneModule`. -->
+      {#await paneModule()}
         <div class="rd-read rd-read-pending">
           <span class="rd-spinner rd-spinner--lg" aria-hidden="true"></span>
         </div>

@@ -1,3 +1,14 @@
+<script module lang="ts">
+  import type { EntryDetail } from '../lib/api';
+
+  /**
+   * Sanitized bodies, keyed by the detail they were cleaned from. Module-level so closing and
+   * reopening the pane does not pay for a sanitize again; the WeakMap lets a forgotten article's
+   * body go with it.
+   */
+  const cleanCache = new WeakMap<EntryDetail, { html: string; via: string; out: string }>();
+</script>
+
 <script lang="ts">
   /**
    * The reading pane: `section.rd-read`.
@@ -11,7 +22,7 @@
   import { onDestroy } from 'svelte';
   import DOMPurify from 'dompurify';
   import { ActionButton, CopyButton } from 'svelte-widgets';
-  import { api, mediaUrl, type EntryDetail } from '../lib/api';
+  import { api, mediaUrl } from '../lib/api';
   import {
     entries,
     listParams,
@@ -22,6 +33,7 @@
     setStarred,
   } from '../lib/entries.svelte';
   import { formatFullTime, readingMinutes } from '../lib/format';
+  import { cachedDetail, inflightDetail, prefetchDetail, storeDetail } from '../lib/detail-cache';
   import { t, tf } from '../lib/i18n';
   import { notifyError } from '../lib/toast.svelte';
   import { prefs, toggleFocus } from '../lib/prefs.svelte';
@@ -163,17 +175,22 @@
    *
    * The full article is preferred once asked for: it is what the reader asked to read, and the
    * feed's body stays one toggle away rather than being replaced.
+   *
+   * Sanitizing a long body is a hundred-millisecond main-thread task, so the result is kept against
+   * the detail it came from: walking back to an article, or any re-render of the same body, reuses
+   * the cleaned HTML instead of paying for it again.
    */
-  const body = $derived(
-    detail
-      ? clean(
-          showFull && detail.entry.full_content
-            ? detail.entry.full_content
-            : detail.entry.content_html,
-          detail.entry.link,
-        )
-      : '',
-  );
+  const body = $derived.by(() => {
+    if (!detail) return '';
+    const useFull = showFull && !!detail.entry.full_content;
+    const html = (useFull ? detail.entry.full_content : detail.entry.content_html) ?? '';
+    const via = detail.entry.link;
+    const hit = cleanCache.get(detail);
+    if (hit && hit.html === html && hit.via === via) return hit.out;
+    const out = clean(html, via);
+    cleanCache.set(detail, { html, via, out });
+    return out;
+  });
 
   /**
    * The list's copy of the open article, when the list has it.
@@ -190,37 +207,99 @@
   const read = $derived(row?.is_read ?? detail?.entry.is_read ?? false);
   const readMins = $derived(detail ? readingMinutes(detail.entry.content_text) : 0);
 
-  // The text paints first. The sanitizer leaves every media address stashed in `data-frss-*` with
-  // the element unloaded; two frames after the prose lands — one to lay out, one to paint — the
-  // addresses go on and the images fetch in the background, lazily and at low priority. Cached
-  // images can be complete the moment their src goes on; mark them so they never sit at opacity 0
-  // waiting for a load event that has already fired. (An img with no src also reports `complete`,
-  // hence the src check.)
+  /**
+   * The text paints first, and the images follow without ever owning the whole connection pool.
+   *
+   * The sanitizer leaves every media address stashed in `data-frss-*` with the element unloaded.
+   * Two frames after the prose lands — one to lay out, one to paint — an IntersectionObserver arms
+   * the pictures near the viewport, and at most three fetch at once: a browser allows about six
+   * connections per origin over HTTP/1.1, and a wall of slow proxy fetches must not leave the next
+   * article's text request queued behind it. A finished image hands its slot to the next in line.
+   */
+  const IMG_SLOTS = 3;
+  let imgQueue: HTMLElement[] = [];
+  let imgActive = 0;
+  let imgObserver: IntersectionObserver | null = null;
+
+  /** Moves a stashed address onto the attribute that actually fetches it. */
+  function attachMedia(el: Element): void {
+    for (const attr of ['src', 'srcset', 'poster']) {
+      const stashed = el.getAttribute(`data-frss-${attr}`);
+      if (stashed) {
+        el.setAttribute(attr, stashed);
+        el.removeAttribute(`data-frss-${attr}`);
+      }
+    }
+  }
+
+  function pumpImages(): void {
+    while (imgActive < IMG_SLOTS && imgQueue.length > 0) {
+      const el = imgQueue.shift();
+      if (!el) break;
+      imgActive += 1;
+      // A `<picture>`'s sources are one fetch with its img, so they ride along with it.
+      const picture = el.closest('picture');
+      if (picture) {
+        for (const source of picture.querySelectorAll('source')) attachMedia(source);
+      }
+      attachMedia(el);
+      if (el instanceof HTMLImageElement && el.complete && el.hasAttribute('src')) {
+        el.classList.add('is-loaded');
+        releaseImage(el);
+      }
+    }
+  }
+
+  /** One slot freed per image, however many load/error events a fallback retry produces. */
+  function releaseImage(el: Element): void {
+    if (!(el instanceof HTMLImageElement) || el.dataset.frssDone === '1') return;
+    el.dataset.frssDone = '1';
+    imgActive = Math.max(0, imgActive - 1);
+    pumpImages();
+  }
+
   $effect(() => {
     void body;
     const prose = proseEl;
-    if (!prose) return;
+    const root = scrollEl;
+    if (!prose || !root) return;
+    imgQueue = [];
+    imgActive = 0;
     let paint = 0;
     const layout = requestAnimationFrame(() => {
       paint = requestAnimationFrame(() => {
-        for (const el of prose.querySelectorAll('[data-frss-src], [data-frss-srcset], [data-frss-poster]')) {
-          for (const attr of ['src', 'srcset', 'poster']) {
-            const stashed = el.getAttribute(`data-frss-${attr}`);
-            if (stashed) {
-              el.setAttribute(attr, stashed);
-              el.removeAttribute(`data-frss-${attr}`);
+        // A poster is one small request with no load event to free a slot, so it does not queue.
+        for (const video of prose.querySelectorAll('video[data-frss-poster]')) attachMedia(video);
+        const io = new IntersectionObserver(
+          (entries) => {
+            for (const e of entries) {
+              if (!e.isIntersecting) continue;
+              imgQueue.push(e.target as HTMLElement);
+              io.unobserve(e.target);
             }
-          }
-        }
-        for (const img of prose.querySelectorAll('img')) {
-          if (img.complete && img.hasAttribute('src')) img.classList.add('is-loaded');
+            pumpImages();
+          },
+          { root, rootMargin: '800px 0px' },
+        );
+        imgObserver = io;
+        for (const img of prose.querySelectorAll('img[data-frss-src], img[data-frss-srcset]')) {
+          io.observe(img);
         }
       });
     });
     return () => {
       cancelAnimationFrame(layout);
       cancelAnimationFrame(paint);
+      imgObserver?.disconnect();
+      imgObserver = null;
+      imgQueue = [];
+      imgActive = 0;
     };
+  });
+
+  // The next article is fetched while this one is being read, so `j` and Next render from cache.
+  $effect(() => {
+    if (detail) prefetchDetail(nextId, { ...listParams(), limit: undefined });
   });
 
   $effect(() => {
@@ -244,10 +323,29 @@
       // than the order in the database. All of it, not a subset: the neighbours have to come from the
       // listing the reader is looking at, scope and star filter included, or "next" at the end of one
       // feed's page lands in another feed.
-      detail = await api.entry(entryId, { ...listParams(), limit: undefined }, mine);
+      const params = { ...listParams(), limit: undefined };
+      // A cached or already-prefetched article renders without a round trip: walking back to the
+      // previous article, or forward into one fetched while reading, is instant. The article is
+      // held in a local until every read of it is done: this function runs inside the `entryId`
+      // effect on a cache hit, and reading `detail` synchronously after writing it there would
+      // make the effect invalidate itself forever.
+      const ready = cachedDetail(entryId);
+      let current: EntryDetail;
+      if (ready) {
+        current = ready;
+      } else {
+        // A prefetch that failed resolves null; fall back to a fetch of our own rather than
+        // rendering nothing.
+        const prefetched = await inflightDetail(entryId);
+        if (mine.aborted) return;
+        current = prefetched ?? (await api.entry(entryId, params, mine));
+        if (mine.aborted) return;
+        storeDetail(entryId, current);
+      }
+      detail = current;
       // Reading an article marks it read, the same as clicking it in the list. Doing it here too covers
       // arriving by a keyboard shortcut or a deep link.
-      if (!detail.entry.is_read) void setRead([detail.entry.id], true);
+      if (!current.entry.is_read) void setRead([current.entry.id], true);
       // The new article starts at the top, and instantly: gliding up through the tail of the
       // previous one would be motion with nothing to say.
       if (scrollEl) resetScroll(scrollEl);
@@ -335,12 +433,16 @@
   /** Fades a photo in once it has decoded; see the `.rd-prose img` opacity rule. */
   function onImageLoad(event: Event): void {
     const img = event.target;
-    if (img instanceof HTMLImageElement) img.classList.add('is-loaded');
+    if (img instanceof HTMLImageElement) {
+      img.classList.add('is-loaded');
+      releaseImage(img);
+    }
   }
 
   function onImageError(event: Event): void {
     const img = event.target;
     if (!(img instanceof HTMLImageElement)) return;
+    releaseImage(img);
     const original = img.dataset.frssOriginal;
     if (img.dataset.frssFallback !== '1' && original && /^https?:/i.test(original)) {
       img.dataset.frssFallback = '1';
