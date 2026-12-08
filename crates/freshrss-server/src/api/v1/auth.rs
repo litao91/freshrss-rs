@@ -69,9 +69,9 @@ async fn open_session(
     let user_agent = client.user_agent.map(str::to_owned);
     state
         .db
-        .with(move |mut conn| async move {
+        .with(move |conn| async move {
             session_dao::create(
-                &mut conn,
+                &conn,
                 id_user,
                 ttl,
                 ip.as_deref(),
@@ -206,8 +206,8 @@ pub async fn list_sessions(
     let current = user.session_id.clone();
     let sessions = state
         .db
-        .with(move |mut conn| async move {
-            let rows = session_dao::list_for_user(&mut conn, id_user).await?;
+        .with(move |conn| async move {
+            let rows = session_dao::list_for_user(&conn, id_user).await?;
             Ok(rows
                 .into_iter()
                 .map(|s| SessionDto {
@@ -236,14 +236,14 @@ pub async fn revoke_session(
     // would confirm the session exists.
     let revoked = state
         .db
-        .with(move |mut conn| async move {
-            let Some(session) = session_dao::find(&mut conn, &id).await? else {
+        .with(move |conn| async move {
+            let Some(session) = session_dao::find(&conn, &id).await? else {
                 return Err(Error::NotFound(format!("session {id}")));
             };
             if session.id_user != id_user {
                 return Err(Error::NotFound(format!("session {id}")));
             }
-            session_dao::revoke(&mut conn, &id).await
+            session_dao::revoke(&conn, &id).await
         })
         .await
         .map_err(ApiError)?;

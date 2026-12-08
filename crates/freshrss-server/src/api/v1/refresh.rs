@@ -119,7 +119,7 @@ pub async fn problems(
     let id_user = user.id;
     let feeds = state
         .db
-        .with(move |mut conn| async move { feed_dao::list_with_problems(&mut conn, id_user).await })
+        .with(move |conn| async move { feed_dao::list_with_problems(&conn, id_user).await })
         .await
         .map_err(ApiError)?;
 

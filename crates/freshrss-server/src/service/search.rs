@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::SqliteConnection;
+use turso::Connection;
 
 use freshrss_search::ast::Expr;
 use freshrss_search::expand::{expand, QueryResolver};
@@ -33,7 +33,7 @@ pub struct SavedSearches {
 
 impl SavedSearches {
     /// Loads a user's saved searches.
-    pub async fn load(conn: &mut SqliteConnection, id_user: i64) -> Result<Self> {
+    pub async fn load(conn: &Connection, id_user: i64) -> Result<Self> {
         let mut out = Self {
             by_id: HashMap::new(),
             by_name: HashMap::new(),
@@ -103,8 +103,8 @@ pub async fn compile_at(text: &str, id_user: i64, db: &Db, now: i64) -> Result<E
     if trimmed.is_empty() {
         return Ok(Expr::TRUE);
     }
-    db.with(|mut conn| async move {
-        let saved = SavedSearches::load(&mut conn, id_user).await?;
+    db.with(|conn| async move {
+        let saved = SavedSearches::load(&conn, id_user).await?;
         let parsed = parse(trimmed, now)?;
         // No saved searches means no reference can resolve, so skip the walk: the common case is a
         // plain query and this keeps it to one database round trip.
@@ -258,9 +258,9 @@ mod tests {
 
     async fn user(db: &Db, username: &str) -> i64 {
         let username = username.to_owned();
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: &username,
                     email: None,
@@ -284,7 +284,7 @@ mod tests {
 
     async fn save(db: &Db, id_user: i64, name: &str, search: &str) -> i64 {
         let query = SavedQuery::new(id_user, name, search);
-        db.with(move |mut conn| async move { query_dao::insert(&mut conn, &query).await })
+        db.with(move |conn| async move { query_dao::insert(&conn, &query).await })
             .await
             .expect("save")
     }
@@ -404,8 +404,8 @@ mod tests {
         let inner = save(&store, id_user, "inner", "intitle:deep").await;
         save(&store, id_user, "outer", &format!("S:{inner} f:4")).await;
         let outer = store
-            .with(move |mut conn| async move {
-                Ok(query_dao::find_by_name(&mut conn, id_user, "outer")
+            .with(move |conn| async move {
+                Ok(query_dao::find_by_name(&conn, id_user, "outer")
                     .await?
                     .expect("exists")
                     .id)
@@ -423,12 +423,12 @@ mod tests {
         let (store, id_user) = setup().await;
         let id = save(&store, id_user, "loop", "intitle:x").await;
         store
-            .with(move |mut conn| async move {
-                let mut q = query_dao::find_by_id(&mut conn, id, id_user)
+            .with(move |conn| async move {
+                let mut q = query_dao::find_by_id(&conn, id, id_user)
                     .await?
                     .expect("exists");
                 q.search = format!("S:{id}");
-                query_dao::update(&mut conn, &q).await
+                query_dao::update(&conn, &q).await
             })
             .await
             .expect("rewrite");
@@ -487,11 +487,11 @@ mod tests {
     async fn the_resolver_reports_what_it_loaded() {
         let (store, id_user) = setup().await;
         store
-            .with(move |mut conn| async move {
-                assert!(SavedSearches::load(&mut conn, id_user).await?.is_empty());
-                query_dao::insert(&mut conn, &SavedQuery::new(id_user, "a", "intitle:x")).await?;
-                query_dao::insert(&mut conn, &SavedQuery::new(id_user, "blank", "  ")).await?;
-                let saved = SavedSearches::load(&mut conn, id_user).await?;
+            .with(move |conn| async move {
+                assert!(SavedSearches::load(&conn, id_user).await?.is_empty());
+                query_dao::insert(&conn, &SavedQuery::new(id_user, "a", "intitle:x")).await?;
+                query_dao::insert(&conn, &SavedQuery::new(id_user, "blank", "  ")).await?;
+                let saved = SavedSearches::load(&conn, id_user).await?;
                 // The blank one is dropped at load time, so `S:*` never has to consider it.
                 assert_eq!(saved.all_ids().len(), 1);
                 assert!(saved.by_name("a").is_some());

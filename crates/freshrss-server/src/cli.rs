@@ -5,6 +5,7 @@
 //! change can be eyeballed against a real feed without standing up a database, registering a user
 //! and waiting for the scheduler.
 
+use crate::db::query::query_as;
 use std::io::{Read as _, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -111,20 +112,20 @@ pub async fn refresh(config: &AppConfig, args: RefreshArgs) -> Result<()> {
             let needle = which.clone();
             let id_guess = which.parse::<i64>().unwrap_or(-1);
             let feed = db
-                .with(move |mut conn| async move {
+                .with(move |conn| async move {
                     // An operations tool names a feed without knowing its owner, which the
                     // per-user DAO lookups cannot express.
-                    let found: Option<(i64, i64)> = sqlx::query_as(
+                    let found: Option<(i64, i64)> = query_as(
                         "SELECT id, id_user FROM feed WHERE id = ?1 OR url = ?2 ORDER BY id LIMIT 1",
                     )
                     .bind(id_guess)
                     .bind(&needle)
-                    .fetch_optional(&mut *conn)
+                    .fetch_optional(&conn)
                     .await?;
                     let Some((id, id_user)) = found else {
                         return Ok(None);
                     };
-                    crate::db::dao::feed::find_by_id(&mut conn, id, id_user).await
+                    crate::db::dao::feed::find_by_id(&conn, id, id_user).await
                 })
                 .await?;
             match feed {
@@ -136,8 +137,8 @@ pub async fn refresh(config: &AppConfig, args: RefreshArgs) -> Result<()> {
             let name = name.clone();
             let needle = name.clone();
             let user = db
-                .with(move |mut conn| async move {
-                    crate::db::dao::user::find_by_username(&mut conn, &needle).await
+                .with(move |conn| async move {
+                    crate::db::dao::user::find_by_username(&conn, &needle).await
                 })
                 .await?;
             match user {

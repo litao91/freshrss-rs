@@ -261,11 +261,11 @@ async fn touch(
     stored.set_last_error_message(None);
     let attributes = stored.attributes.clone();
 
-    db.with_writer(move |mut conn| async move {
-        entry_dao::update_last_seen_unchanged(&mut conn, id, now).await?;
-        feed_dao::update_last_update(&mut conn, id, now).await?;
-        feed_dao::update_attributes(&mut conn, id, id_user, &attributes).await?;
-        feed_dao::update_cached_values(&mut conn, &[id]).await?;
+    db.with_writer(move |conn| async move {
+        entry_dao::update_last_seen_unchanged(&conn, id, now).await?;
+        feed_dao::update_last_update(&conn, id, now).await?;
+        feed_dao::update_attributes(&conn, id, id_user, &attributes).await?;
+        feed_dao::update_cached_values(&conn, &[id]).await?;
         Ok(())
     })
     .await?;
@@ -320,10 +320,10 @@ async fn fetched(
     let id = feed.id;
     let id_user = feed.id_user;
     let known = db
-        .with(|mut conn| {
+        .with(|conn| {
             // Borrowed rather than moved: the same list is needed again by the write below.
             let guids = &guids;
-            async move { entry_dao::list_hashes_for_guids(&mut conn, id, guids).await }
+            async move { entry_dao::list_hashes_for_guids(&conn, id, guids).await }
         })
         .await?;
     let plan = reconcile(entries, &known, now);
@@ -339,9 +339,9 @@ async fn fetched(
     // for the writes themselves, not for parsing queries.
     let automation = filters::Automation::load(db, feed, now).await?;
     let mut seen = db
-        .with(|mut conn| {
+        .with(|conn| {
             let policies = &automation.policies;
-            async move { filters::Seen::load(&mut conn, feed, policies).await }
+            async move { filters::Seen::load(&conn, feed, policies).await }
         })
         .await?;
     let mut labels_by_guid: Vec<(String, Vec<String>)> = Vec::new();
@@ -412,33 +412,33 @@ async fn fetched(
         .then(|| body.effective_url.clone())
         .filter(|url| !url.is_empty() && url != &feed.url);
     let (new_entries, updated_entries, labelled) = db
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             let mut new_entries = 0;
             if !insert.is_empty() {
                 for entry in &insert {
-                    entry_dao::stage(&mut conn, entry).await?;
+                    entry_dao::stage(&conn, entry).await?;
                 }
-                new_entries = entry_dao::commit_staged(&mut conn, id_user).await?;
+                new_entries = entry_dao::commit_staged(&conn, id_user).await?;
             }
             let mut updated_entries = 0;
             for entry in &update {
-                if entry_dao::update_existing(&mut conn, entry).await? {
+                if entry_dao::update_existing(&conn, entry).await? {
                     updated_entries += 1;
                 }
             }
             if !unread_guids.is_empty() {
-                entry_dao::mark_unread_by_guids(&mut conn, id, &unread_guids).await?;
+                entry_dao::mark_unread_by_guids(&conn, id, &unread_guids).await?;
             }
 
-            entry_dao::update_last_seen(&mut conn, id, &guids, now).await?;
-            feed_dao::update_last_update(&mut conn, id, now).await?;
-            feed_dao::update_attributes(&mut conn, id, id_user, &stored.attributes).await?;
+            entry_dao::update_last_seen(&conn, id, &guids, now).await?;
+            feed_dao::update_last_update(&conn, id, now).await?;
+            feed_dao::update_attributes(&conn, id, id_user, &stored.attributes).await?;
             if renamed {
-                feed_dao::update_name(&mut conn, id, id_user, &stored.name).await?;
+                feed_dao::update_name(&conn, id, id_user, &stored.name).await?;
             }
             if redescribed {
                 feed_dao::update_website_description(
-                    &mut conn,
+                    &conn,
                     id,
                     id_user,
                     &stored.website,
@@ -447,9 +447,9 @@ async fn fetched(
                 .await?;
             }
             if let Some(url) = &moved_to {
-                feed_dao::update_url(&mut conn, id, id_user, url).await?;
+                feed_dao::update_url(&conn, id, id_user, url).await?;
             }
-            feed_dao::update_cached_values(&mut conn, &[id]).await?;
+            feed_dao::update_cached_values(&conn, &[id]).await?;
 
             // Labels are attached last, because the link table needs the ids the commit above
             // allocated. A name with no label behind it is dropped: rules may outlive the label
@@ -460,7 +460,7 @@ async fn fetched(
                     .iter()
                     .map(|(guid, _)| guid.clone())
                     .collect();
-                let ids = entry_dao::ids_for_guids(&mut conn, id, &wanted).await?;
+                let ids = entry_dao::ids_for_guids(&conn, id, &wanted).await?;
                 for (guid, names) in &labels_by_guid {
                     let Some(entry_id) = ids.get(guid) else {
                         continue;
@@ -468,7 +468,7 @@ async fn fetched(
                     for name in names {
                         if let Some(tag_id) = automation.rules.label_id(name) {
                             labelled +=
-                                tag_dao::tag_entries(&mut conn, tag_id, &[*entry_id]).await?;
+                                tag_dao::tag_entries(&conn, tag_id, &[*entry_id]).await?;
                         }
                     }
                 }
@@ -549,11 +549,11 @@ async fn fail(
         .ttl
         .mute(i32::try_from(settings.ttl_default).unwrap_or(i32::MAX));
 
-    db.with_writer(move |mut conn| async move {
-        feed_dao::update_last_error(&mut conn, id, now).await?;
-        feed_dao::update_attributes(&mut conn, id, id_user, &attributes).await?;
+    db.with_writer(move |conn| async move {
+        feed_dao::update_last_error(&conn, id, now).await?;
+        feed_dao::update_attributes(&conn, id, id_user, &attributes).await?;
         if gone {
-            feed_dao::update_ttl(&mut conn, id, id_user, ttl).await?;
+            feed_dao::update_ttl(&conn, id, id_user, ttl).await?;
         }
         Ok(())
     })
@@ -624,6 +624,7 @@ fn selector_map(feed: &Feed) -> BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::{query_as, query_scalar};
     use freshrss_feed::http::reqwest::FixtureError;
     use freshrss_feed::http::{FetchedBody, FixtureFetcher, FixtureResponse};
 
@@ -688,9 +689,9 @@ mod tests {
     /// produces when the user typed nothing, and it is what lets a refresh fill the real title in.
     async fn setup_named(db: &Db, name: &str) -> Feed {
         let name = name.to_owned();
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             let id_user = user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -700,8 +701,8 @@ mod tests {
             )
             .await?;
             let mut feed = Feed::new(id_user, URL, name);
-            feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
-            feed.id = feed_dao::insert(&mut conn, &feed).await?;
+            feed.category = user_dao::default_category_id(&conn, id_user).await?;
+            feed.id = feed_dao::insert(&conn, &feed).await?;
             Ok(feed)
         })
         .await
@@ -711,7 +712,7 @@ mod tests {
     async fn entry(db: &Db, feed_id: i64, guid: &str) -> Option<Entry> {
         let guid = guid.to_owned();
         db.with(
-            move |mut conn| async move { entry_dao::find_by_guid(&mut conn, feed_id, &guid).await },
+            move |conn| async move { entry_dao::find_by_guid(&conn, feed_id, &guid).await },
         )
         .await
         .expect("queried")
@@ -719,24 +720,24 @@ mod tests {
 
     async fn stored_feed(db: &Db, feed: &Feed) -> Feed {
         let (id, id_user) = (feed.id, feed.id_user);
-        db.with(move |mut conn| async move { feed_dao::find_by_id(&mut conn, id, id_user).await })
+        db.with(move |conn| async move { feed_dao::find_by_id(&conn, id, id_user).await })
             .await
             .expect("queried")
             .expect("still there")
     }
 
     async fn all_entries(db: &Db, id_user: i64) -> Vec<Entry> {
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             let ids: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
+                query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
                     .bind(id_user)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             let ids: Vec<_> = ids
                 .into_iter()
                 .map(crate::domain::ids::EntryId::from_micros)
                 .collect();
-            entry_dao::list_by_ids(&mut conn, id_user, &ids).await
+            entry_dao::list_by_ids(&conn, id_user, &ids).await
         })
         .await
         .expect("queried")
@@ -961,12 +962,12 @@ mod tests {
 
         let (id, id_user) = (feed.id, feed.id_user);
         let ids: Vec<crate::domain::ids::EntryId> = db
-            .with(move |mut conn| async move {
-                let found = entry_dao::find_by_guid(&mut conn, id, "g1")
+            .with(move |conn| async move {
+                let found = entry_dao::find_by_guid(&conn, id, "g1")
                     .await?
                     .expect("g1");
-                entry_dao::mark_read(&mut conn, id_user, &[found.id], true).await?;
-                entry_dao::mark_favorite(&mut conn, id_user, &[found.id], true).await?;
+                entry_dao::mark_read(&conn, id_user, &[found.id], true).await?;
+                entry_dao::mark_favorite(&conn, id_user, &[found.id], true).await?;
                 Ok(vec![found.id])
             })
             .await
@@ -1213,11 +1214,11 @@ mod tests {
         let (_, db) = crate::db::support::file_db(dir.path()).await;
 
         let (alice, bob) = db
-            .with(|mut conn| async move {
+            .with(|conn| async move {
                 let mut users = Vec::new();
                 for name in ["alice", "bob"] {
                     let id_user = user_dao::insert(
-                        &mut conn,
+                        &conn,
                         &user_dao::NewUser {
                             username: name,
                             email: None,
@@ -1228,8 +1229,8 @@ mod tests {
                     .await?;
                     let mut feed =
                         Feed::new(id_user, format!("https://{name}.example/feed.xml"), name);
-                    feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
-                    feed.id = feed_dao::insert(&mut conn, &feed).await?;
+                    feed.category = user_dao::default_category_id(&conn, id_user).await?;
+                    feed.id = feed_dao::insert(&conn, &feed).await?;
                     users.push(feed);
                 }
                 Ok((users.remove(0), users.remove(0)))
@@ -1262,10 +1263,10 @@ mod tests {
         assert_eq!(right.await.expect("joined").expect("bob").new_entries, EACH);
 
         let rows: Vec<(i64, i64)> = db
-            .with(|mut conn| async move {
-                Ok(sqlx::query_as("SELECT id, id_user FROM entry ORDER BY id")
-                    .fetch_all(&mut *conn)
-                    .await?)
+            .with(|conn| async move {
+                query_as("SELECT id, id_user FROM entry ORDER BY id")
+                    .fetch_all(&conn)
+                    .await
             })
             .await
             .expect("queried");
@@ -1316,24 +1317,24 @@ mod tests {
 
     async fn set_feed_filters(db: &Db, feed: &Feed, rules: Vec<FilterAction>) {
         let (id, id_user) = (feed.id, feed.id_user);
-        db.with(move |mut conn| async move {
-            let mut stored = feed_dao::find_by_id(&mut conn, id, id_user)
+        db.with(move |conn| async move {
+            let mut stored = feed_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .expect("feed");
             stored.set_filter_actions(rules);
-            feed_dao::update_attributes(&mut conn, id, id_user, &stored.attributes).await
+            feed_dao::update_attributes(&conn, id, id_user, &stored.attributes).await
         })
         .await
         .expect("filters stored");
     }
 
     async fn set_mark_when(db: &Db, id_user: i64, mark_when: MarkWhen) {
-        db.with(move |mut conn| async move {
-            let mut user = user_dao::find_by_id(&mut conn, id_user)
+        db.with(move |conn| async move {
+            let mut user = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .expect("user");
             user.config.mark_when = mark_when;
-            user_dao::update_config(&mut conn, id_user, &user.config).await
+            user_dao::update_config(&conn, id_user, &user.config).await
         })
         .await
         .expect("config stored");
@@ -1341,11 +1342,11 @@ mod tests {
 
     async fn add_label(db: &Db, id_user: i64, name: &str, rules: Vec<FilterAction>) -> i64 {
         let name = name.to_owned();
-        db.with(move |mut conn| async move {
-            let id = tag_dao::find_or_create(&mut conn, id_user, &name).await?;
+        db.with(move |conn| async move {
+            let id = tag_dao::find_or_create(&conn, id_user, &name).await?;
             let mut attributes = Attributes::new();
             let _ = attributes.set_typed(keys::FILTERS, &rules);
-            tag_dao::update_attributes(&mut conn, id, id_user, &attributes).await?;
+            tag_dao::update_attributes(&conn, id, id_user, &attributes).await?;
             Ok(id)
         })
         .await
@@ -1354,11 +1355,11 @@ mod tests {
 
     async fn labels_of(db: &Db, feed_id: i64, guid: &str) -> Vec<String> {
         let guid = guid.to_owned();
-        db.with(move |mut conn| async move {
-            let entry = entry_dao::find_by_guid(&mut conn, feed_id, &guid)
+        db.with(move |conn| async move {
+            let entry = entry_dao::find_by_guid(&conn, feed_id, &guid)
                 .await?
                 .expect("entry");
-            Ok(tag_dao::labels_for_entry(&mut conn, entry.id.micros())
+            Ok(tag_dao::labels_for_entry(&conn, entry.id.micros())
                 .await?
                 .into_iter()
                 .map(|tag| tag.name)
@@ -1454,7 +1455,7 @@ mod tests {
         )
         .await;
         db.with(
-            move |mut conn| async move { tag_dao::delete(&mut conn, gone, feed.id_user).await },
+            move |conn| async move { tag_dao::delete(&conn, gone, feed.id_user).await },
         )
         .await
         .expect("deleted");
@@ -1537,8 +1538,8 @@ mod tests {
             .expect("first");
         let g1 = entry(&db, feed.id, "g1").await.expect("g1");
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            entry_dao::mark_read(&mut conn, id_user, &[g1.id], true).await
+        db.with(move |conn| async move {
+            entry_dao::mark_read(&conn, id_user, &[g1.id], true).await
         })
         .await
         .expect("marked read");
@@ -1630,8 +1631,8 @@ mod tests {
         // The user un-stars it, then the feed edits it: the rule must not re-star it over them.
         let g1 = entry(&db, feed.id, "g1").await.expect("g1");
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            entry_dao::mark_favorite(&mut conn, id_user, &[g1.id], false).await
+        db.with(move |conn| async move {
+            entry_dao::mark_favorite(&conn, id_user, &[g1.id], false).await
         })
         .await
         .expect("un-starred");
@@ -1664,14 +1665,14 @@ mod tests {
 
         // Keep only the single most recently seen article.
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            let mut user = user_dao::find_by_id(&mut conn, id_user)
+        db.with(move |conn| async move {
+            let mut user = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .expect("user");
             user.config.archiving.keep_max = Some(1);
             user.config.archiving.keep_min = None;
             user.config.archiving.keep_period = None;
-            user_dao::update_config(&mut conn, id_user, &user.config).await
+            user_dao::update_config(&conn, id_user, &user.config).await
         })
         .await
         .expect("config stored");
@@ -1714,14 +1715,14 @@ mod tests {
             .expect("first");
 
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            let mut user = user_dao::find_by_id(&mut conn, id_user)
+        db.with(move |conn| async move {
+            let mut user = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .expect("user");
             user.config.archiving.keep_max = Some(1);
             user.config.archiving.keep_min = None;
             user.config.archiving.keep_period = None;
-            user_dao::update_config(&mut conn, id_user, &user.config).await
+            user_dao::update_config(&conn, id_user, &user.config).await
         })
         .await
         .expect("config stored");
@@ -1770,8 +1771,8 @@ mod tests {
     async fn set_path_entries(db: &Db, feed: &Feed, selector: &str) {
         let (id, id_user) = (feed.id, feed.id_user);
         let selector = selector.to_owned();
-        db.with(move |mut conn| async move {
-            feed_dao::update_scraping(&mut conn, id, id_user, Some(&selector), None).await
+        db.with(move |conn| async move {
+            feed_dao::update_scraping(&conn, id, id_user, Some(&selector), None).await
         })
         .await
         .expect("scraping configured");

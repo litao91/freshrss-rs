@@ -26,7 +26,7 @@ use crate::error::Error;
 use crate::router::AppState;
 use crate::service::refresh::{refresh_feed, Settings};
 use crate::service::subscription::{self, NewSubscription};
-use sqlx::{Acquire as _, SqliteConnection};
+use turso::Connection;
 
 pub use crate::service::subscription::normalize_url;
 
@@ -139,8 +139,8 @@ pub async fn list(
     let id_user = user.id;
     let dtos = state
         .db
-        .with(move |mut conn| async move {
-            Ok(feed_dao::list(&mut conn, id_user)
+        .with(move |conn| async move {
+            Ok(feed_dao::list(&conn, id_user)
                 .await?
                 .iter()
                 .map(FeedDto::new)
@@ -212,7 +212,7 @@ pub async fn refresh_one(
     let id_user = user.id;
     let feed = state
         .db
-        .with(move |mut conn| async move { require_feed(&mut conn, id, id_user).await })
+        .with(move |conn| async move { require_feed(&conn, id, id_user).await })
         .await
         .map_err(ApiError)?;
 
@@ -236,8 +236,8 @@ pub async fn show(
     let id_user = user.id;
     let dto = state
         .db
-        .with(move |mut conn| async move {
-            Ok(FeedDto::new(&require_feed(&mut conn, id, id_user).await?))
+        .with(move |conn| async move {
+            Ok(FeedDto::new(&require_feed(&conn, id, id_user).await?))
         })
         .await
         .map_err(ApiError)?;
@@ -254,19 +254,19 @@ pub async fn update(
     let default_ttl = user.config.ttl_default;
     let dto = state
         .db
-        .with(move |mut conn| async move {
+        .with(move |conn| async move {
             // One transaction: this handler is up to six updates, and a failure halfway would
             // otherwise leave a feed renamed but not moved, or muted but not re-intervalled.
-            let mut tx = conn.begin().await?;
-            let feed = require_feed(&mut tx, id, id_user).await?;
+            let tx = crate::db::query::begin(&conn).await?;
+            let feed = require_feed(&tx, id, id_user).await?;
 
             if let Some(name) = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                feed_dao::update_name(&mut tx, id, id_user, name).await?;
+                feed_dao::update_name(&tx, id, id_user, name).await?;
             }
             if let Some(raw) = req.url.as_deref() {
                 let url = normalize_url(raw)?;
                 if url != feed.url
-                    && feed_dao::find_by_url(&mut tx, id_user, &url)
+                    && feed_dao::find_by_url(&tx, id_user, &url)
                         .await?
                         .is_some_and(|other| other.id != id)
                 {
@@ -274,24 +274,24 @@ pub async fn update(
                         "you are already subscribed to that address".into(),
                     ));
                 }
-                feed_dao::update_url(&mut tx, id, id_user, &url).await?;
+                feed_dao::update_url(&tx, id, id_user, &url).await?;
             }
             if req.clear_category == Some(true) {
                 // `None` moves the feed out of its folder; the sidebar then lists it as an orphan.
-                feed_dao::update_category(&mut tx, id, id_user, None).await?;
+                feed_dao::update_category(&tx, id, id_user, None).await?;
             } else if let Some(cat) = req.category_id {
-                let _ = cat_dao::find_by_id(&mut tx, cat, id_user)
+                let _ = cat_dao::find_by_id(&tx, cat, id_user)
                     .await?
                     .ok_or_else(|| Error::NotFound(format!("folder {cat}")))?;
-                feed_dao::update_category(&mut tx, id, id_user, Some(cat)).await?;
+                feed_dao::update_category(&tx, id, id_user, Some(cat)).await?;
             }
             if let Some(priority) = req.priority {
-                feed_dao::update_priority(&mut tx, id, id_user, Priority::new(priority)).await?;
+                feed_dao::update_priority(&tx, id, id_user, Priority::new(priority)).await?;
             }
             if let Some(kind) = req.kind {
                 let kind = FeedKind::from_i16(kind)
                     .map_err(|e| crate::error::validation(e.to_string()))?;
-                feed_dao::update_kind(&mut tx, id, id_user, kind).await?;
+                feed_dao::update_kind(&tx, id, id_user, kind).await?;
             }
             // ttl and muted interact: the mute flag is the sign of the stored value, so applying
             // one without regard to the other would silently unmute a feed.
@@ -299,7 +299,7 @@ pub async fn update(
                 let seconds = req.ttl.unwrap_or_else(|| feed.ttl.seconds());
                 let muted = req.muted.unwrap_or_else(|| feed.ttl.is_muted());
                 let ttl = requested_ttl(seconds, muted, default_ttl);
-                feed_dao::update_ttl(&mut tx, id, id_user, ttl).await?;
+                feed_dao::update_ttl(&tx, id, id_user, ttl).await?;
             }
             if req.path_entries.is_some() || req.path_entries_filter.is_some() {
                 let path_entries = req
@@ -314,16 +314,16 @@ pub async fn update(
                     .or(feed.path_entries_filter.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                feed_dao::update_scraping(&mut tx, id, id_user, path_entries, filter).await?;
+                feed_dao::update_scraping(&tx, id, id_user, path_entries, filter).await?;
             }
             if let Some(auth) = &req.http_auth {
                 let mut updated = feed.clone();
                 updated.set_http_auth(auth.username.as_deref(), auth.password.as_deref());
-                feed_dao::update_http_auth(&mut tx, id, id_user, updated.http_auth.as_deref())
+                feed_dao::update_http_auth(&tx, id, id_user, updated.http_auth.as_deref())
                     .await?;
             }
 
-            let dto = FeedDto::new(&require_feed(&mut tx, id, id_user).await?);
+            let dto = FeedDto::new(&require_feed(&tx, id, id_user).await?);
             tx.commit().await?;
             Ok(dto)
         })
@@ -341,14 +341,14 @@ pub async fn move_to_category(
     let id_user = user.id;
     state
         .db
-        .with(move |mut conn| async move {
-            require_feed(&mut conn, id, id_user).await?;
+        .with(move |conn| async move {
+            require_feed(&conn, id, id_user).await?;
             if let Some(cat) = req.category_id {
-                let _ = cat_dao::find_by_id(&mut conn, cat, id_user)
+                let _ = cat_dao::find_by_id(&conn, cat, id_user)
                     .await?
                     .ok_or_else(|| Error::NotFound(format!("folder {cat}")))?;
             }
-            feed_dao::update_category(&mut conn, id, id_user, req.category_id).await
+            feed_dao::update_category(&conn, id, id_user, req.category_id).await
         })
         .await
         .map_err(ApiError)?;
@@ -366,9 +366,9 @@ pub async fn remove(
         .db
         // The writer lock: `feed` has `ON DELETE CASCADE` into `entry`, so deleting a subscription
         // is one of the largest entry writes in the system.
-        .with_writer(move |mut conn| async move {
-            require_feed(&mut conn, id, id_user).await?;
-            feed_dao::delete(&mut conn, id, id_user).await
+        .with_writer(move |conn| async move {
+            require_feed(&conn, id, id_user).await?;
+            feed_dao::delete(&conn, id, id_user).await
         })
         .await
         .map_err(ApiError)?;
@@ -394,7 +394,7 @@ pub async fn filters(
     let id_user = user.id;
     let feed = state
         .db
-        .with(move |mut conn| async move { require_feed(&mut conn, id, id_user).await })
+        .with(move |conn| async move { require_feed(&conn, id, id_user).await })
         .await
         .map_err(ApiError)?;
     Ok(Json(FiltersDto {
@@ -425,11 +425,11 @@ pub async fn set_filters(
     let id_user = user.id;
     let feed = state
         .db
-        .with(move |mut conn| async move {
-            let mut feed = require_feed(&mut conn, id, id_user).await?;
+        .with(move |conn| async move {
+            let mut feed = require_feed(&conn, id, id_user).await?;
             feed.set_filter_actions(req.filters);
-            feed_dao::update_attributes(&mut conn, id, id_user, &feed.attributes).await?;
-            require_feed(&mut conn, id, id_user).await
+            feed_dao::update_attributes(&conn, id, id_user, &feed.attributes).await?;
+            require_feed(&conn, id, id_user).await
         })
         .await
         .map_err(ApiError)?;
@@ -448,9 +448,9 @@ pub async fn truncate_entries(
     let id_user = user.id;
     let deleted = state
         .db
-        .with_writer(move |mut conn| async move {
-            require_feed(&mut conn, id, id_user).await?;
-            feed_dao::truncate_entries(&mut conn, id, id_user).await
+        .with_writer(move |conn| async move {
+            require_feed(&conn, id, id_user).await?;
+            feed_dao::truncate_entries(&conn, id, id_user).await
         })
         .await
         .map_err(ApiError)?;
@@ -459,7 +459,7 @@ pub async fn truncate_entries(
 
 /// Loads a feed the caller owns, or 404s.
 async fn require_feed(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id: i64,
     id_user: i64,
 ) -> crate::error::Result<Feed> {

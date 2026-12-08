@@ -24,7 +24,7 @@ use crate::domain::ids::now_unix;
 use crate::domain::user_query::SavedQuery;
 use crate::error::Error;
 use crate::router::AppState;
-use sqlx::SqliteConnection;
+use turso::Connection;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -71,8 +71,8 @@ pub async fn list(
     let id_user = user.id;
     let dtos = state
         .db
-        .with(move |mut conn| async move {
-            Ok(query_dao::list(&mut conn, id_user)
+        .with(move |conn| async move {
+            Ok(query_dao::list(&conn, id_user)
                 .await?
                 .iter()
                 .map(SavedQueryDto::from)
@@ -94,8 +94,8 @@ pub async fn create(
     let id_user = user.id;
     let dto = state
         .db
-        .with(move |mut conn| async move {
-            if query_dao::find_by_name(&mut conn, id_user, &name)
+        .with(move |conn| async move {
+            if query_dao::find_by_name(&conn, id_user, &name)
                 .await?
                 .is_some()
             {
@@ -104,8 +104,8 @@ pub async fn create(
                 )));
             }
             let id =
-                query_dao::insert(&mut conn, &SavedQuery::new(id_user, name, req.search)).await?;
-            Ok(SavedQueryDto::from(&require(&mut conn, id, id_user).await?))
+                query_dao::insert(&conn, &SavedQuery::new(id_user, name, req.search)).await?;
+            Ok(SavedQueryDto::from(&require(&conn, id, id_user).await?))
         })
         .await
         .map_err(ApiError)?;
@@ -120,8 +120,8 @@ pub async fn show(
     let id_user = user.id;
     let dto = state
         .db
-        .with(move |mut conn| async move {
-            Ok(SavedQueryDto::from(&require(&mut conn, id, id_user).await?))
+        .with(move |conn| async move {
+            Ok(SavedQueryDto::from(&require(&conn, id, id_user).await?))
         })
         .await
         .map_err(ApiError)?;
@@ -142,11 +142,11 @@ pub async fn update(
     let id_user = user.id;
     let dto = state
         .db
-        .with(move |mut conn| async move {
-            let mut query = require(&mut conn, id, id_user).await?;
+        .with(move |conn| async move {
+            let mut query = require(&conn, id, id_user).await?;
             if let Some(name) = name {
                 if name != query.name
-                    && query_dao::find_by_name(&mut conn, id_user, &name)
+                    && query_dao::find_by_name(&conn, id_user, &name)
                         .await?
                         .is_some()
                 {
@@ -159,8 +159,8 @@ pub async fn update(
             if let Some(search) = req.search {
                 query.search = search;
             }
-            query_dao::update(&mut conn, &query).await?;
-            Ok(SavedQueryDto::from(&require(&mut conn, id, id_user).await?))
+            query_dao::update(&conn, &query).await?;
+            Ok(SavedQueryDto::from(&require(&conn, id, id_user).await?))
         })
         .await
         .map_err(ApiError)?;
@@ -178,9 +178,9 @@ pub async fn remove(
     let id_user = user.id;
     state
         .db
-        .with(move |mut conn| async move {
-            require(&mut conn, id, id_user).await?;
-            query_dao::delete(&mut conn, id, id_user).await
+        .with(move |conn| async move {
+            require(&conn, id, id_user).await?;
+            query_dao::delete(&conn, id, id_user).await
         })
         .await
         .map_err(ApiError)?;
@@ -188,7 +188,7 @@ pub async fn remove(
 }
 
 async fn require(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id: i64,
     id_user: i64,
 ) -> crate::error::Result<SavedQuery> {

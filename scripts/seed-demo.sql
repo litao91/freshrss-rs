@@ -6,6 +6,9 @@
 --
 --     sqlite3 data/freshrss.sqlite < scripts/seed-demo.sql
 --
+-- The file is SQLite-format, so the sqlite3 CLI works while the server is stopped; the turso
+-- CLI (`tursodb data/freshrss.sqlite`) reads and writes it too.
+--
 -- Then **restart the server**. The accent-folded search columns are left empty on purpose: filling
 -- them is `db::fold`'s backfill, which runs at startup, so seeding this way exercises that path
 -- instead of quietly depending on it having already run.

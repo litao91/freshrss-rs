@@ -10,6 +10,7 @@
 //! each label's, each evaluated in the order written, and an article's title only starts counting as
 //! "already read" for the articles *after* it in the batch.
 
+use turso::Connection;
 use std::collections::HashSet;
 
 use freshrss_search::ast::Expr;
@@ -284,7 +285,7 @@ impl Seen {
     /// the sets have to be the ones the write itself sees, or an article committed by a concurrent
     /// refresh could be counted twice or not at all.
     pub async fn load(
-        conn: &mut sqlx::SqliteConnection,
+        conn: &Connection,
         feed: &Feed,
         policies: &Policies,
     ) -> Result<Seen> {
@@ -382,16 +383,16 @@ impl Automation {
     pub async fn load(db: &Db, feed: &Feed, now: i64) -> Result<Automation> {
         let (id_user, category_id) = (feed.id_user, feed.category);
         let (config, category, tags, saved) = db
-            .with(move |mut conn| async move {
-                let config = user_dao::find_by_id(&mut conn, id_user)
+            .with(move |conn| async move {
+                let config = user_dao::find_by_id(&conn, id_user)
                     .await?
                     .map(|user| user.config);
                 let category = match category_id {
-                    Some(id) => cat_dao::find_by_id(&mut conn, id, id_user).await?,
+                    Some(id) => cat_dao::find_by_id(&conn, id, id_user).await?,
                     None => None,
                 };
-                let tags = tag_dao::list(&mut conn, id_user).await?;
-                let saved = SavedSearches::load(&mut conn, id_user).await?;
+                let tags = tag_dao::list(&conn, id_user).await?;
+                let saved = SavedSearches::load(&conn, id_user).await?;
                 Ok((config, category, tags, saved))
             })
             .await?;

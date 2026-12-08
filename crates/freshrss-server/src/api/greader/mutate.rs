@@ -5,6 +5,7 @@
 //! decremented them inline; here that is [`crate::service::tree::refresh_counters`], which
 //! recomputes rather than adjusts and so cannot drift the way an increment can.
 
+use turso::Connection;
 use axum::http::StatusCode;
 use axum::response::Response;
 
@@ -44,18 +45,18 @@ pub async fn edit_tag(ctx: Ctx<'_>) -> Response {
     let result = ctx
         .state
         .db
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             let mut touched: Vec<i64> = Vec::new();
             for state in adds.iter().chain(removes.iter()) {
                 let adding = adds.iter().any(|a| a == state);
                 match state.as_str() {
                     READ => {
-                        let feeds = entry_dao::feed_ids_for(&mut conn, id_user, &ids).await?;
-                        entry_dao::mark_read(&mut conn, id_user, &ids, adding).await?;
+                        let feeds = entry_dao::feed_ids_for(&conn, id_user, &ids).await?;
+                        entry_dao::mark_read(&conn, id_user, &ids, adding).await?;
                         touched.extend(feeds);
                     }
                     STARRED => {
-                        entry_dao::mark_favorite(&mut conn, id_user, &ids, adding).await?;
+                        entry_dao::mark_favorite(&conn, id_user, &ids, adding).await?;
                     }
                     // broadcast/like/tracking-kept-unread are accepted and ignored, as upstream.
                     "user/-/state/com.google/broadcast"
@@ -66,19 +67,19 @@ pub async fn edit_tag(ctx: Ctx<'_>) -> Response {
                             continue;
                         };
                         if adding {
-                            let tag = tag_dao::find_or_create(&mut conn, id_user, &name).await?;
+                            let tag = tag_dao::find_or_create(&conn, id_user, &name).await?;
                             tag_dao::tag_entries(
-                                &mut conn,
+                                &conn,
                                 tag,
                                 &ids.iter().map(|id| id.micros()).collect::<Vec<_>>(),
                             )
                             .await?;
                         } else {
                             if let Some(tag) =
-                                tag_dao::find_by_name(&mut conn, id_user, &name).await?
+                                tag_dao::find_by_name(&conn, id_user, &name).await?
                             {
                                 for id in &ids {
-                                    tag_dao::untag_entry(&mut conn, tag.id, id.micros()).await?;
+                                    tag_dao::untag_entry(&conn, tag.id, id.micros()).await?;
                                 }
                             }
                         }
@@ -87,7 +88,7 @@ pub async fn edit_tag(ctx: Ctx<'_>) -> Response {
             }
             touched.sort_unstable();
             touched.dedup();
-            tree::refresh_counters(&mut conn, &touched).await?;
+            tree::refresh_counters(&conn, &touched).await?;
             Ok(())
         })
         .await;
@@ -137,22 +138,22 @@ pub async fn mark_all_as_read(ctx: Ctx<'_>) -> Response {
     let result = ctx
         .state
         .db
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             match stream {
                 Stream::Feed(id) if id > 0 => {
-                    entry_dao::mark_read_feed(&mut conn, id, id_max, now).await?;
-                    tree::refresh_counters(&mut conn, &[id]).await?;
+                    entry_dao::mark_read_feed(&conn, id, id_max, now).await?;
+                    tree::refresh_counters(&conn, &[id]).await?;
                     return Ok(());
                 }
                 Stream::Category(id) if id > 0 => {
-                    entry_dao::mark_read_category(&mut conn, id_user, id, id_max, now).await?;
+                    entry_dao::mark_read_category(&conn, id_user, id, id_max, now).await?;
                 }
                 Stream::Label(id) if id > 0 => {
-                    let ids = labelled_ids(&mut conn, id_user, id, id_max).await?;
+                    let ids = labelled_ids(&conn, id_user, id, id_max).await?;
                     if !ids.is_empty() {
-                        let feeds = entry_dao::feed_ids_for(&mut conn, id_user, &ids).await?;
-                        entry_dao::mark_read(&mut conn, id_user, &ids, true).await?;
-                        tree::refresh_counters(&mut conn, &feeds).await?;
+                        let feeds = entry_dao::feed_ids_for(&conn, id_user, &ids).await?;
+                        entry_dao::mark_read(&conn, id_user, &ids, true).await?;
+                        tree::refresh_counters(&conn, &feeds).await?;
                     }
                     return Ok(());
                 }
@@ -189,19 +190,19 @@ pub async fn mark_all_as_read(ctx: Ctx<'_>) -> Response {
                         limit: usize::MAX,
                         ..Default::default()
                     };
-                    let rows = list(&mut conn, &query).await?;
+                    let rows = list(&conn, &query).await?;
                     let ids: Vec<EntryId> = rows.iter().map(|e| e.id).collect();
                     if !ids.is_empty() {
-                        let feeds = entry_dao::feed_ids_for(&mut conn, id_user, &ids).await?;
-                        entry_dao::mark_read(&mut conn, id_user, &ids, true).await?;
-                        tree::refresh_counters(&mut conn, &feeds).await?;
+                        let feeds = entry_dao::feed_ids_for(&conn, id_user, &ids).await?;
+                        entry_dao::mark_read(&conn, id_user, &ids, true).await?;
+                        tree::refresh_counters(&conn, &feeds).await?;
                     }
                 }
             }
             // Category and whole-tree paths land here: recompute everything the user can see.
-            let all = feed_dao::list(&mut conn, id_user).await?;
+            let all = feed_dao::list(&conn, id_user).await?;
             let feeds: Vec<i64> = all.into_iter().map(|f| f.id).collect();
-            tree::refresh_counters(&mut conn, &feeds).await?;
+            tree::refresh_counters(&conn, &feeds).await?;
             Ok(())
         })
         .await;
@@ -212,7 +213,7 @@ pub async fn mark_all_as_read(ctx: Ctx<'_>) -> Response {
 }
 
 async fn labelled_ids(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     id_tag: i64,
     id_max: EntryId,
@@ -250,13 +251,13 @@ pub async fn rename_tag(ctx: Ctx<'_>) -> Response {
     let done = ctx
         .state
         .db
-        .with(move |mut conn| async move {
-            if let Some(cat) = cat_dao::find_by_name(&mut conn, id_user, &from).await? {
-                cat_dao::update_name(&mut conn, cat.id, id_user, &to).await?;
+        .with(move |conn| async move {
+            if let Some(cat) = cat_dao::find_by_name(&conn, id_user, &from).await? {
+                cat_dao::update_name(&conn, cat.id, id_user, &to).await?;
                 return Ok(true);
             }
-            if let Some(tag) = tag_dao::find_by_name(&mut conn, id_user, &from).await? {
-                tag_dao::rename(&mut conn, tag.id, id_user, &to).await?;
+            if let Some(tag) = tag_dao::find_by_name(&conn, id_user, &from).await? {
+                tag_dao::rename(&conn, tag.id, id_user, &to).await?;
                 return Ok(true);
             }
             Ok(false)
@@ -285,22 +286,22 @@ pub async fn disable_tag(ctx: Ctx<'_>) -> Response {
     let done = ctx
         .state
         .db
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             for name in &names {
-                if let Some(cat) = cat_dao::find_by_name(&mut conn, id_user, name).await? {
-                    let default = user_dao::default_category_id(&mut conn, id_user).await?;
-                    for feed in feed_dao::list(&mut conn, id_user).await? {
+                if let Some(cat) = cat_dao::find_by_name(&conn, id_user, name).await? {
+                    let default = user_dao::default_category_id(&conn, id_user).await?;
+                    for feed in feed_dao::list(&conn, id_user).await? {
                         if feed.category == Some(cat.id) {
-                            feed_dao::update_category(&mut conn, feed.id, id_user, default).await?;
+                            feed_dao::update_category(&conn, feed.id, id_user, default).await?;
                         }
                     }
                     if cat.id > 1 {
-                        cat_dao::delete(&mut conn, cat.id, id_user).await?;
+                        cat_dao::delete(&conn, cat.id, id_user).await?;
                     }
                     continue;
                 }
-                if let Some(tag) = tag_dao::find_by_name(&mut conn, id_user, name).await? {
-                    tag_dao::delete(&mut conn, tag.id, id_user).await?;
+                if let Some(tag) = tag_dao::find_by_name(&conn, id_user, name).await? {
+                    tag_dao::delete(&conn, tag.id, id_user).await?;
                     continue;
                 }
                 return Ok(false);
@@ -364,8 +365,8 @@ pub async fn subscription_edit(ctx: Ctx<'_>) -> Response {
                 let _ = ctx
                     .state
                     .db
-                    .with_writer(move |mut conn| async move {
-                        feed_dao::delete(&mut conn, feed, id_user).await
+                    .with_writer(move |conn| async move {
+                        feed_dao::delete(&conn, feed, id_user).await
                     })
                     .await;
             }
@@ -383,13 +384,13 @@ pub async fn subscription_edit(ctx: Ctx<'_>) -> Response {
                 let _ = ctx
                     .state
                     .db
-                    .with_writer(move |mut conn| async move {
+                    .with_writer(move |conn| async move {
                         if let Some(category) = category {
-                            feed_dao::update_category(&mut conn, feed, id_user, Some(category))
+                            feed_dao::update_category(&conn, feed, id_user, Some(category))
                                 .await?;
                         }
                         if let Some(title) = title.filter(|t| !t.is_empty()) {
-                            feed_dao::update_name(&mut conn, feed, id_user, &title).await?;
+                            feed_dao::update_name(&conn, feed, id_user, &title).await?;
                         }
                         Ok(())
                     })
@@ -459,7 +460,7 @@ async fn category_for(ctx: &Ctx<'_>, name: Option<&str>) -> Option<Option<i64>> 
         .state
         .db
         .with(
-            move |mut conn| async move { cat_dao::find_by_name(&mut conn, id_user, &lookup).await },
+            move |conn| async move { cat_dao::find_by_name(&conn, id_user, &lookup).await },
         )
         .await
         .ok()?;
@@ -471,10 +472,10 @@ async fn category_for(ctx: &Ctx<'_>, name: Option<&str>) -> Option<Option<i64>> 
             let created = ctx
                 .state
                 .db
-                .with(move |mut conn| async move {
-                    let position = cat_dao::next_position(&mut conn, id_user).await?;
+                .with(move |conn| async move {
+                    let position = cat_dao::next_position(&conn, id_user).await?;
                     cat_dao::insert(
-                        &mut conn,
+                        &conn,
                         &cat_dao::NewCategory {
                             id_user,
                             name: &name,
@@ -497,7 +498,7 @@ async fn default_category(ctx: &Ctx<'_>) -> Option<i64> {
     ctx.state
         .db
         .with(
-            move |mut conn| async move { user_dao::default_category_id(&mut conn, id_user).await },
+            move |conn| async move { user_dao::default_category_id(&conn, id_user).await },
         )
         .await
         .ok()
@@ -512,7 +513,7 @@ async fn feed_ref(ctx: &Ctx<'_>, bare: &str) -> Option<i64> {
     let id_user = ctx.user.id;
     ctx.state
         .db
-        .with(move |mut conn| async move { feed_dao::find_by_url(&mut conn, id_user, &url).await })
+        .with(move |conn| async move { feed_dao::find_by_url(&conn, id_user, &url).await })
         .await
         .ok()
         .flatten()

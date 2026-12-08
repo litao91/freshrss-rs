@@ -10,7 +10,7 @@ use axum::{extract::State, Json};
 use crate::api::dto::{BootstrapDto, UserConfigDto, UserDto, VersionDto};
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::extract::CurrentUser;
-use crate::db::applied_schema_version;
+use crate::db::migrate::applied_schema_version;
 use crate::router::AppState;
 use crate::service::tree;
 
@@ -31,9 +31,9 @@ pub async fn bootstrap(
 
     let (tree, schema) = state
         .db
-        .with(move |mut conn| async move {
-            let schema = applied_schema_version(&mut conn).await?;
-            Ok((tree::build(&mut conn, id_user).await?, schema))
+        .with(move |conn| async move {
+            let schema = applied_schema_version(&conn).await?;
+            Ok((tree::build(&conn, id_user).await?, schema))
         })
         .await
         .map_err(ApiError)?;

@@ -1,6 +1,7 @@
 //! `meta` table access, including the global entry-id allocator.
 
-use sqlx::SqliteConnection;
+use crate::db::query::{query, query_scalar};
+use turso::Connection;
 
 use crate::domain::ids::now_micros;
 use crate::error::Result;
@@ -8,21 +9,21 @@ use crate::error::Result;
 /// Key holding the highest entry id handed out so far.
 pub const ENTRY_ID_SEQ: &str = "entry_id_seq";
 
-pub async fn get(conn: &mut SqliteConnection, key: &str) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar("SELECT value FROM meta WHERE key = ?1")
+pub async fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
+    query_scalar("SELECT value FROM meta WHERE key = ?1")
         .bind(key)
-        .fetch_optional(&mut *conn)
-        .await?)
+        .fetch_optional(conn)
+        .await
 }
 
-pub async fn set(conn: &mut SqliteConnection, key: &str, value: &str) -> Result<()> {
-    sqlx::query(
+pub async fn set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    query(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
     )
     .bind(key)
     .bind(value)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -54,7 +55,7 @@ pub async fn set(conn: &mut SqliteConnection, key: &str, value: &str) -> Result<
 ///
 /// Panics if `count` is zero, because there is no first id to return. Callers must skip the call
 /// when a refresh produced nothing.
-pub async fn reserve_entry_ids(conn: &mut SqliteConnection, count: usize) -> Result<i64> {
+pub async fn reserve_entry_ids(conn: &Connection, count: usize) -> Result<i64> {
     assert!(count > 0, "reserving zero ids has no first id to return");
     let count = count as i64;
     // The clock can go backwards (an NTP correction, a VM restore), so `max()` against the stored
@@ -63,7 +64,7 @@ pub async fn reserve_entry_ids(conn: &mut SqliteConnection, count: usize) -> Res
 
     // `max()` here is SQLite's two-argument scalar function, not the aggregate, and `value` in the
     // RETURNING clause is the row's *new* value in both branches.
-    Ok(sqlx::query_scalar(
+    query_scalar(
         "INSERT INTO meta (key, value) VALUES (?1, CAST(?2 + ?3 - 1 AS TEXT))
          ON CONFLICT (key) DO UPDATE SET
              value = CAST(max(CAST(meta.value AS INTEGER) + 1, ?2) + ?3 - 1 AS TEXT)
@@ -72,12 +73,12 @@ pub async fn reserve_entry_ids(conn: &mut SqliteConnection, count: usize) -> Res
     .bind(ENTRY_ID_SEQ)
     .bind(floor)
     .bind(count)
-    .fetch_one(&mut *conn)
-    .await?)
+    .fetch_one(conn)
+    .await
 }
 
 /// The highest entry id allocated so far, or 0 when none has been.
-pub async fn entry_id_high_water(conn: &mut SqliteConnection) -> Result<i64> {
+pub async fn entry_id_high_water(conn: &Connection) -> Result<i64> {
     Ok(get(conn, ENTRY_ID_SEQ)
         .await?
         .and_then(|v| v.parse().ok())
@@ -96,14 +97,14 @@ mod tests {
         let mut previous_end = 0;
         for (_, count) in ranges {
             let first = db
-                .with(move |mut conn| async move { reserve_entry_ids(&mut conn, count).await })
+                .with(move |conn| async move { reserve_entry_ids(&conn, count).await })
                 .await
                 .expect("reserved");
             assert!(first > previous_end, "{first} after {previous_end}");
             previous_end = first + count as i64 - 1;
         }
         let high = db
-            .with(|mut conn| async move { entry_id_high_water(&mut conn).await })
+            .with(|conn| async move { entry_id_high_water(&conn).await })
             .await
             .expect("read");
         assert_eq!(
@@ -129,7 +130,7 @@ mod tests {
                 let mut ranges = Vec::new();
                 for _ in 0..EACH {
                     let first = db
-                        .with(|mut conn| async move { reserve_entry_ids(&mut conn, 10).await })
+                        .with(|conn| async move { reserve_entry_ids(&conn, 10).await })
                         .await
                         .expect("reserved");
                     ranges.push((first, first + 9));
@@ -153,7 +154,7 @@ mod tests {
         }
 
         let high = db
-            .with(|mut conn| async move { entry_id_high_water(&mut conn).await })
+            .with(|conn| async move { entry_id_high_water(&conn).await })
             .await
             .expect("read");
         assert_eq!(high, taken.last().expect("non-empty").1);
@@ -165,14 +166,14 @@ mod tests {
         // A restore from a snapshot, or an NTP correction, can put the wall clock behind ids that
         // were already handed out. Allocating from the clock then would reuse them.
         let far_future = now_micros() + 10_000_000_000;
-        db.with(move |mut conn| async move {
-            set(&mut conn, ENTRY_ID_SEQ, &far_future.to_string()).await
+        db.with(move |conn| async move {
+            set(&conn, ENTRY_ID_SEQ, &far_future.to_string()).await
         })
         .await
         .expect("set");
 
         let first = db
-            .with(|mut conn| async move { reserve_entry_ids(&mut conn, 3).await })
+            .with(|conn| async move { reserve_entry_ids(&conn, 3).await })
             .await
             .expect("reserved");
         assert_eq!(first, far_future + 1, "monotonic, not wall-clock");
@@ -183,7 +184,7 @@ mod tests {
     async fn reserving_nothing_is_a_programming_error() {
         let db = crate::db::support::db().await;
         let _ = db
-            .with(|mut conn| async move { reserve_entry_ids(&mut conn, 0).await })
+            .with(|conn| async move { reserve_entry_ids(&conn, 0).await })
             .await;
     }
 
@@ -191,24 +192,24 @@ mod tests {
     async fn get_and_set_round_trip_and_a_missing_key_is_absent() {
         let db = Db::in_memory().await.expect("db");
         let value = db
-            .with(|mut conn| async move { get(&mut conn, "nope").await })
+            .with(|conn| async move { get(&conn, "nope").await })
             .await
             .expect("read");
         assert_eq!(value, None);
-        db.with(|mut conn| async move { set(&mut conn, "k", "v").await })
+        db.with(|conn| async move { set(&conn, "k", "v").await })
             .await
             .expect("set");
         let value = db
-            .with(|mut conn| async move { get(&mut conn, "k").await })
+            .with(|conn| async move { get(&conn, "k").await })
             .await
             .expect("read");
         assert_eq!(value.as_deref(), Some("v"));
         // An upsert, not a duplicate.
-        db.with(|mut conn| async move { set(&mut conn, "k", "w").await })
+        db.with(|conn| async move { set(&conn, "k", "w").await })
             .await
             .expect("set");
         let value = db
-            .with(|mut conn| async move { get(&mut conn, "k").await })
+            .with(|conn| async move { get(&conn, "k").await })
             .await
             .expect("read");
         assert_eq!(value.as_deref(), Some("w"));

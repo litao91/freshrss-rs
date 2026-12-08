@@ -6,6 +6,7 @@
 //! because each user got their own database file, so nothing upstream will warn us when a query
 //! forgets its `id_user` predicate.
 
+use freshrss_server::db::query::{query, query_as, query_scalar};
 use freshrss_server::db::dao::{
     category as cat_dao, entry as entry_dao, feed as feed_dao, meta, session, tag as tag_dao,
     user as user_dao,
@@ -20,16 +21,15 @@ use freshrss_server::domain::priority::Priority;
 use freshrss_server::domain::tag::Tag;
 use freshrss_server::domain::ttl::Ttl;
 use freshrss_server::domain::user::{SortOrder, UserConfig};
-use sqlx::Row as _;
 
 async fn db() -> Db {
     Db::in_memory().await.expect("in-memory db")
 }
 
 async fn create_user(db: &Db, username: &str) -> i64 {
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         user_dao::insert(
-            &mut conn,
+            &conn,
             &user_dao::NewUser {
                 username,
                 email: Some(&format!("{username}@example.com")),
@@ -44,19 +44,19 @@ async fn create_user(db: &Db, username: &str) -> i64 {
 }
 
 async fn create_feed(db: &Db, id_user: i64, url: &str, category: Option<i64>) -> i64 {
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         let feed = Feed {
             category,
             ..Feed::new(id_user, url, "Example")
         };
-        feed_dao::insert(&mut conn, &feed).await
+        feed_dao::insert(&conn, &feed).await
     })
     .await
     .expect("create feed")
 }
 
 async fn stage_entry(db: &Db, id_user: i64, id_feed: i64, guid: &str, title: &str, date: i64) {
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         let mut entry = Entry::new(id_user, id_feed, guid);
         entry.id = EntryId::now();
         entry.title = title.to_string();
@@ -65,7 +65,7 @@ async fn stage_entry(db: &Db, id_user: i64, id_feed: i64, guid: &str, title: &st
         entry.date = date;
         entry.last_seen = date;
         entry.hash = Some([7u8; 16]);
-        entry_dao::stage(&mut conn, &entry).await?;
+        entry_dao::stage(&conn, &entry).await?;
         Ok(())
     })
     .await
@@ -79,11 +79,11 @@ async fn registering_a_user_seeds_their_uncategorized_folder() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let (config, folders): (Option<UserConfig>, Vec<String>) = db
-        .with(|mut conn| async move {
-            let user = user_dao::find_by_id(&mut conn, id)
+        .with(|conn| async move {
+            let user = user_dao::find_by_id(&conn, id)
                 .await?
                 .expect("user exists");
-            let folders = cat_dao::list(&mut conn, id)
+            let folders = cat_dao::list(&conn, id)
                 .await?
                 .into_iter()
                 .map(|c| c.name)
@@ -104,12 +104,12 @@ async fn each_user_gets_their_own_uncategorized_folder() {
     let bob = create_user(&db, "bob").await;
 
     let ids: (i64, i64) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             Ok((
-                user_dao::default_category_id(&mut conn, alice)
+                user_dao::default_category_id(&conn, alice)
                     .await?
                     .expect("alice's folder"),
-                user_dao::default_category_id(&mut conn, bob)
+                user_dao::default_category_id(&conn, bob)
                     .await?
                     .expect("bob's folder"),
             ))
@@ -124,7 +124,7 @@ async fn username_lookup_is_case_insensitive_but_preserves_the_stored_form() {
     let db = db().await;
     create_user(&db, "Alice").await;
     let found = db
-        .with(|mut conn| async move { user_dao::find_by_username(&mut conn, "aLiCe").await })
+        .with(|conn| async move { user_dao::find_by_username(&conn, "aLiCe").await })
         .await
         .expect("read")
         .expect("found");
@@ -136,9 +136,9 @@ async fn deleting_a_user_cascades_to_everything_they_own() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let folder = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user: id,
                     name: "News",
@@ -153,26 +153,26 @@ async fn deleting_a_user_cascades_to_everything_they_own() {
         .expect("folder");
     let feed = create_feed(&db, id, "https://example.com/f", Some(folder)).await;
     stage_entry(&db, id, feed, "g1", "Title", 1_700_000_000).await;
-    db.with(|mut conn| async move {
-        entry_dao::commit_staged(&mut conn, id).await?;
-        let tag = tag_dao::find_or_create(&mut conn, id, "todo").await?;
-        let entry = entry_dao::find_by_guid(&mut conn, feed, "g1")
+    db.with(|conn| async move {
+        entry_dao::commit_staged(&conn, id).await?;
+        let tag = tag_dao::find_or_create(&conn, id, "todo").await?;
+        let entry = entry_dao::find_by_guid(&conn, feed, "g1")
             .await?
             .expect("entry");
-        tag_dao::tag_entry(&mut conn, tag, entry.id.micros(), true).await?;
-        session::create(&mut conn, id, 3600, Some("127.0.0.1"), Some("test")).await?;
+        tag_dao::tag_entry(&conn, tag, entry.id.micros(), true).await?;
+        session::create(&conn, id, 3600, Some("127.0.0.1"), Some("test")).await?;
         Ok(())
     })
     .await
     .expect("seed");
 
-    db.with(|mut conn| async move { user_dao::delete(&mut conn, id).await })
+    db.with(|conn| async move { user_dao::delete(&conn, id).await })
         .await
         .expect("delete");
 
     let leftovers = db
-        .with(|mut conn| async move {
-            let row = sqlx::query(
+        .with(|conn| async move {
+            let row = query(
                 "SELECT (SELECT COUNT(*) FROM category) AS category,
                         (SELECT COUNT(*) FROM feed) AS feed,
                         (SELECT COUNT(*) FROM entry) AS entry,
@@ -180,15 +180,15 @@ async fn deleting_a_user_cascades_to_everything_they_own() {
                         (SELECT COUNT(*) FROM entrytag) AS entrytag,
                         (SELECT COUNT(*) FROM session) AS session",
             )
-            .fetch_one(&mut *conn)
+            .fetch_one(&conn)
             .await?;
             Ok((
-                row.get::<i64, _>("category"),
-                row.get::<i64, _>("feed"),
-                row.get::<i64, _>("entry"),
-                row.get::<i64, _>("tag"),
-                row.get::<i64, _>("entrytag"),
-                row.get::<i64, _>("session"),
+                row.get::<i64>("category"),
+                row.get::<i64>("feed"),
+                row.get::<i64>("entry"),
+                row.get::<i64>("tag"),
+                row.get::<i64>("entrytag"),
+                row.get::<i64>("session"),
             ))
         })
         .await
@@ -204,11 +204,11 @@ async fn deleting_a_user_cascades_to_everything_they_own() {
 async fn a_disabled_user_is_inert_but_their_rows_survive() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
-    db.with(|mut conn| async move { user_dao::set_enabled(&mut conn, id, false).await })
+    db.with(|conn| async move { user_dao::set_enabled(&conn, id, false).await })
         .await
         .expect("disable");
     let user = db
-        .with(|mut conn| async move { user_dao::find_by_id(&mut conn, id).await })
+        .with(|conn| async move { user_dao::find_by_id(&conn, id).await })
         .await
         .expect("read")
         .expect("still present");
@@ -226,9 +226,9 @@ async fn no_dao_leaks_rows_across_users() {
 
     // Alice owns a folder, a feed, an article and a label.
     let (alice_folder, alice_feed) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let folder = cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user: alice,
                     name: "Alice News",
@@ -239,7 +239,7 @@ async fn no_dao_leaks_rows_across_users() {
             )
             .await?;
             let feed = feed_dao::insert(
-                &mut conn,
+                &conn,
                 &Feed::new(alice, "https://alice.example/f", "Alice"),
             )
             .await?;
@@ -248,18 +248,18 @@ async fn no_dao_leaks_rows_across_users() {
         .await
         .expect("seed alice");
     stage_entry(&db, alice, alice_feed, "g1", "Alice article", 1_700_000_000).await;
-    db.with(|mut conn| async move {
-        entry_dao::commit_staged(&mut conn, alice).await?;
-        tag_dao::find_or_create(&mut conn, alice, "alice-label").await?;
+    db.with(|conn| async move {
+        entry_dao::commit_staged(&conn, alice).await?;
+        tag_dao::find_or_create(&conn, alice, "alice-label").await?;
         Ok(())
     })
     .await
     .expect("commit alice");
 
     let bob_folder = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user: bob,
                     name: "Bob News",
@@ -273,22 +273,22 @@ async fn no_dao_leaks_rows_across_users() {
         .await
         .expect("seed bob");
 
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         // Reads by id must not resolve across users.
         assert!(
-            cat_dao::find_by_id(&mut conn, alice_folder, bob)
+            cat_dao::find_by_id(&conn, alice_folder, bob)
                 .await?
                 .is_none(),
             "bob must not see alice's folder"
         );
         assert!(
-            feed_dao::find_by_id(&mut conn, alice_feed, bob)
+            feed_dao::find_by_id(&conn, alice_feed, bob)
                 .await?
                 .is_none(),
             "bob must not see alice's feed"
         );
         assert!(
-            tag_dao::find_by_name(&mut conn, bob, "alice-label")
+            tag_dao::find_by_name(&conn, bob, "alice-label")
                 .await?
                 .is_none(),
             "bob must not see alice's label"
@@ -296,40 +296,40 @@ async fn no_dao_leaks_rows_across_users() {
 
         // Listings must be scoped.
         assert_eq!(
-            cat_dao::list(&mut conn, bob).await?.len(),
+            cat_dao::list(&conn, bob).await?.len(),
             2,
             "bob sees only his own two folders"
         );
-        assert_eq!(feed_dao::list(&mut conn, bob).await?.len(), 0);
-        assert_eq!(tag_dao::list(&mut conn, bob).await?.len(), 0);
+        assert_eq!(feed_dao::list(&conn, bob).await?.len(), 0);
+        assert_eq!(tag_dao::list(&conn, bob).await?.len(), 0);
         assert_eq!(
-            entry_dao::count_states(&mut conn, bob).await?.total,
+            entry_dao::count_states(&conn, bob).await?.total,
             0,
             "bob has no articles"
         );
-        assert_eq!(entry_dao::count_states(&mut conn, alice).await?.total, 1);
+        assert_eq!(entry_dao::count_states(&conn, alice).await?.total, 1);
 
         // Writes scoped by user must not touch another user's rows.
-        let alice_entry = entry_dao::find_by_guid(&mut conn, alice_feed, "g1")
+        let alice_entry = entry_dao::find_by_guid(&conn, alice_feed, "g1")
             .await?
             .expect("alice's entry");
-        let marked = entry_dao::mark_read(&mut conn, bob, &[alice_entry.id], true).await?;
+        let marked = entry_dao::mark_read(&conn, bob, &[alice_entry.id], true).await?;
         assert_eq!(marked, 0, "bob cannot mark alice's article read");
 
-        assert!(!feed_dao::update_name(&mut conn, alice_feed, bob, "hijacked").await?);
-        assert!(!feed_dao::update_priority(&mut conn, alice_feed, bob, Priority::HIDDEN).await?);
-        assert!(!feed_dao::delete(&mut conn, alice_feed, bob).await?);
-        assert!(!cat_dao::delete(&mut conn, alice_folder, bob).await?);
-        assert!(!cat_dao::update_name(&mut conn, alice_folder, bob, "hijacked").await?);
+        assert!(!feed_dao::update_name(&conn, alice_feed, bob, "hijacked").await?);
+        assert!(!feed_dao::update_priority(&conn, alice_feed, bob, Priority::HIDDEN).await?);
+        assert!(!feed_dao::delete(&conn, alice_feed, bob).await?);
+        assert!(!cat_dao::delete(&conn, alice_folder, bob).await?);
+        assert!(!cat_dao::update_name(&conn, alice_folder, bob, "hijacked").await?);
 
         // Everything alice owns is still intact.
-        assert_eq!(feed_dao::list(&mut conn, alice).await?.len(), 1);
-        let feed = feed_dao::find_by_id(&mut conn, alice_feed, alice)
+        assert_eq!(feed_dao::list(&conn, alice).await?.len(), 1);
+        let feed = feed_dao::find_by_id(&conn, alice_feed, alice)
             .await?
             .expect("feed survives");
         assert_eq!(feed.name, "Alice", "the rename must not have applied");
         assert_eq!(feed.priority, Priority::MAIN_STREAM);
-        let entry = entry_dao::find_by_id(&mut conn, alice_entry.id, alice)
+        let entry = entry_dao::find_by_id(&conn, alice_entry.id, alice)
             .await?
             .expect("entry survives");
         assert!(!entry.is_read);
@@ -349,24 +349,24 @@ async fn the_same_feed_url_may_be_subscribed_by_two_users() {
     let url = "https://shared.example/feed.xml";
 
     let (a, b) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             Ok((
-                feed_dao::insert(&mut conn, &Feed::new(alice, url, "Shared")).await?,
-                feed_dao::insert(&mut conn, &Feed::new(bob, url, "Shared")).await?,
+                feed_dao::insert(&conn, &Feed::new(alice, url, "Shared")).await?,
+                feed_dao::insert(&conn, &Feed::new(bob, url, "Shared")).await?,
             ))
         })
         .await
         .expect("insert both");
     assert_ne!(a, b);
 
-    db.with(|mut conn| async move {
-        assert!(feed_dao::find_by_url(&mut conn, alice, url)
+    db.with(|conn| async move {
+        assert!(feed_dao::find_by_url(&conn, alice, url)
             .await?
             .is_some());
-        assert!(feed_dao::find_by_url(&mut conn, bob, url).await?.is_some());
+        assert!(feed_dao::find_by_url(&conn, bob, url).await?.is_some());
         let carol = 999;
         assert!(
-            feed_dao::find_by_url(&mut conn, carol, url)
+            feed_dao::find_by_url(&conn, carol, url)
                 .await?
                 .is_none(),
             "a user who has not subscribed sees nothing"
@@ -383,10 +383,10 @@ async fn the_same_label_name_is_independent_per_user() {
     let alice = create_user(&db, "alice").await;
     let bob = create_user(&db, "bob").await;
     let (a, b) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             Ok((
-                tag_dao::find_or_create(&mut conn, alice, "todo").await?,
-                tag_dao::find_or_create(&mut conn, bob, "todo").await?,
+                tag_dao::find_or_create(&conn, alice, "todo").await?,
+                tag_dao::find_or_create(&conn, bob, "todo").await?,
             ))
         })
         .await
@@ -395,7 +395,7 @@ async fn the_same_label_name_is_independent_per_user() {
 
     // Calling twice for the same user returns the same row rather than inserting.
     let again = db
-        .with(|mut conn| async move { tag_dao::find_or_create(&mut conn, alice, "todo").await })
+        .with(|conn| async move { tag_dao::find_or_create(&conn, alice, "todo").await })
         .await
         .expect("again");
     assert_eq!(again, a);
@@ -415,17 +415,17 @@ async fn committing_staged_entries_allocates_dense_chronological_ids() {
     stage_entry(&db, id, feed, "middle", "Middle", 1_700_000_200).await;
 
     let inserted = db
-        .with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+        .with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
     assert_eq!(inserted, 3);
 
     let ordered: Vec<(String, i64)> = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let rows: Vec<(String, i64)> =
-                sqlx::query_as("SELECT guid, id FROM entry WHERE id_user = ?1 ORDER BY id")
+                query_as("SELECT guid, id FROM entry WHERE id_user = ?1 ORDER BY id")
                     .bind(id)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             Ok(rows)
         })
@@ -449,25 +449,25 @@ async fn a_second_commit_never_reuses_or_precedes_an_earlier_id() {
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
 
     stage_entry(&db, id, feed, "first", "First", 1_700_000_100).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit 1");
     let high_water_1 = db
-        .with(|mut conn| async move { meta::entry_id_high_water(&mut conn).await })
+        .with(|conn| async move { meta::entry_id_high_water(&conn).await })
         .await
         .expect("hwm");
 
     stage_entry(&db, id, feed, "second", "Second", 1_700_000_200).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit 2");
 
     let ids: Vec<i64> = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let rows: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
+                query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
                     .bind(id)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             Ok(rows)
         })
@@ -511,10 +511,10 @@ async fn concurrent_commits_from_two_users_do_not_collide_or_drop_articles() {
 
     // Both users commit; the writer mutex serializes them, which is the point.
     let (alice_committed, bob_committed) = db
-        .with_writer(|mut conn| async move {
+        .with_writer(|conn| async move {
             Ok((
-                entry_dao::commit_staged(&mut conn, alice).await?,
-                entry_dao::commit_staged(&mut conn, bob).await?,
+                entry_dao::commit_staged(&conn, alice).await?,
+                entry_dao::commit_staged(&conn, bob).await?,
             ))
         })
         .await
@@ -524,12 +524,12 @@ async fn concurrent_commits_from_two_users_do_not_collide_or_drop_articles() {
     assert_eq!(bob_committed, per_user as usize);
 
     let (alice_count, bob_count, distinct_ids) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             Ok((
-                entry_dao::count_states(&mut conn, alice).await?.total,
-                entry_dao::count_states(&mut conn, bob).await?.total,
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(DISTINCT id) FROM entry")
-                    .fetch_one(&mut *conn)
+                entry_dao::count_states(&conn, alice).await?.total,
+                entry_dao::count_states(&conn, bob).await?.total,
+                query_scalar::<i64>("SELECT COUNT(DISTINCT id) FROM entry")
+                    .fetch_one(&conn)
                     .await?,
             ))
         })
@@ -555,7 +555,7 @@ async fn staging_the_same_guid_twice_inserts_one_article() {
     stage_entry(&db, id, feed, "dup", "Second", 1_700_000_200).await;
 
     let inserted = db
-        .with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+        .with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
     assert_eq!(inserted, 1, "the duplicate is ignored, not doubled");
@@ -571,16 +571,16 @@ async fn committing_nothing_is_a_noop_that_does_not_burn_ids() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let before = db
-        .with(|mut conn| async move { meta::entry_id_high_water(&mut conn).await })
+        .with(|conn| async move { meta::entry_id_high_water(&conn).await })
         .await
         .expect("hwm");
     let inserted = db
-        .with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+        .with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
     assert_eq!(inserted, 0);
     let after = db
-        .with(|mut conn| async move { meta::entry_id_high_water(&mut conn).await })
+        .with(|conn| async move { meta::entry_id_high_water(&conn).await })
         .await
         .expect("hwm");
     assert_eq!(
@@ -597,13 +597,13 @@ async fn discarding_staged_rows_removes_them() {
     stage_entry(&db, id, feed, "g1", "T", 1_700_000_000).await;
 
     let discarded = db
-        .with(|mut conn| async move { entry_dao::discard_staged(&mut conn, id).await })
+        .with(|conn| async move { entry_dao::discard_staged(&conn, id).await })
         .await
         .expect("discard");
     assert_eq!(discarded, 1);
 
     let inserted = db
-        .with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+        .with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
     assert_eq!(inserted, 0);
@@ -611,7 +611,7 @@ async fn discarding_staged_rows_removes_them() {
 }
 
 async fn entry_count(db: &Db, id_user: i64) -> i64 {
-    db.with(|mut conn| async move { Ok(entry_dao::count_states(&mut conn, id_user).await?.total) })
+    db.with(|conn| async move { Ok(entry_dao::count_states(&conn, id_user).await?.total) })
         .await
         .expect("count")
 }
@@ -624,26 +624,26 @@ async fn updating_an_article_keeps_its_id_and_the_users_state() {
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "g1", "Original", 1_700_000_100).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     // The reader marks it read and stars it.
     let original = db
-        .with(|mut conn| async move { entry_dao::find_by_guid(&mut conn, feed, "g1").await })
+        .with(|conn| async move { entry_dao::find_by_guid(&conn, feed, "g1").await })
         .await
         .expect("read")
         .expect("entry");
-    db.with(|mut conn| async move {
-        entry_dao::mark_read(&mut conn, id, &[original.id], true).await?;
-        entry_dao::mark_favorite(&mut conn, id, &[original.id], true).await?;
+    db.with(|conn| async move {
+        entry_dao::mark_read(&conn, id, &[original.id], true).await?;
+        entry_dao::mark_favorite(&conn, id, &[original.id], true).await?;
         Ok(())
     })
     .await
     .expect("mark");
 
     // An upstream edit arrives.
-    db.with_writer(|mut conn| async move {
+    db.with_writer(|conn| async move {
         let mut updated = Entry::new(id, feed, "g1");
         updated.title = "Corrected".into();
         updated.content = "<p>new body</p>".into();
@@ -653,14 +653,14 @@ async fn updating_an_article_keeps_its_id_and_the_users_state() {
         updated.last_modified = Some(1_700_001_000);
         updated.hash = Some([9u8; 16]);
         // is_read / is_favorite left at their defaults: `None`-style COALESCE keeps the DB value.
-        assert!(entry_dao::update_existing(&mut conn, &updated).await?);
+        assert!(entry_dao::update_existing(&conn, &updated).await?);
         Ok(())
     })
     .await
     .expect("update");
 
     let after = db
-        .with(|mut conn| async move { entry_dao::find_by_guid(&mut conn, feed, "g1").await })
+        .with(|conn| async move { entry_dao::find_by_guid(&conn, feed, "g1").await })
         .await
         .expect("read")
         .expect("entry");
@@ -689,14 +689,14 @@ async fn list_hashes_for_guids_answers_seen_and_changed_in_one_query() {
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "g1", "One", 1_700_000_100).await;
     stage_entry(&db, id, feed, "g2", "Two", 1_700_000_200).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     let hashes = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             entry_dao::list_hashes_for_guids(
-                &mut conn,
+                &conn,
                 feed,
                 &["g1".to_string(), "g2".to_string(), "g3".to_string()],
             )
@@ -717,24 +717,24 @@ async fn last_seen_advances_for_guids_still_published_and_stops_for_gone_ones() 
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "kept", "Kept", 1_700_000_100).await;
     stage_entry(&db, id, feed, "gone", "Gone", 1_700_000_100).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     let later = 1_700_009_999;
     let touched = db
-        .with(|mut conn| async move {
-            entry_dao::update_last_seen(&mut conn, feed, &["kept".to_string()], later).await
+        .with(|conn| async move {
+            entry_dao::update_last_seen(&conn, feed, &["kept".to_string()], later).await
         })
         .await
         .expect("update last seen");
     assert_eq!(touched, 1);
 
-    db.with(|mut conn| async move {
-        let kept = entry_dao::find_by_guid(&mut conn, feed, "kept")
+    db.with(|conn| async move {
+        let kept = entry_dao::find_by_guid(&conn, feed, "kept")
             .await?
             .expect("kept");
-        let gone = entry_dao::find_by_guid(&mut conn, feed, "gone")
+        let gone = entry_dao::find_by_guid(&conn, feed, "gone")
             .await?
             .expect("gone");
         assert_eq!(
@@ -761,7 +761,7 @@ async fn marking_read_only_touches_rows_that_actually_change() {
     for i in 0..3 {
         stage_entry(&db, id, feed, &format!("g{i}"), "T", 1_700_000_100 + i).await;
     }
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
@@ -771,7 +771,7 @@ async fn marking_read_only_touches_rows_that_actually_change() {
     let batch = ids[..2].to_vec();
     let first = db
         .with(
-            move |mut conn| async move { entry_dao::mark_read(&mut conn, id, &batch, true).await },
+            move |conn| async move { entry_dao::mark_read(&conn, id, &batch, true).await },
         )
         .await
         .expect("mark");
@@ -780,14 +780,14 @@ async fn marking_read_only_touches_rows_that_actually_change() {
     let batch = ids[..2].to_vec();
     let again = db
         .with(
-            move |mut conn| async move { entry_dao::mark_read(&mut conn, id, &batch, true).await },
+            move |conn| async move { entry_dao::mark_read(&conn, id, &batch, true).await },
         )
         .await
         .expect("mark again");
     assert_eq!(again, 0, "already-read articles are not rewritten");
 
     let unread = db
-        .with(|mut conn| async move { entry_dao::count_states(&mut conn, id).await })
+        .with(|conn| async move { entry_dao::count_states(&conn, id).await })
         .await
         .expect("counts");
     assert_eq!(unread.unread, 1);
@@ -800,13 +800,13 @@ async fn marking_read_a_second_time_preserves_the_original_user_timestamp() {
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "g1", "T", 1_700_000_100).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     let ids = all_ids(&db, id).await;
     let all = ids.clone();
-    db.with(move |mut conn| async move { entry_dao::mark_read(&mut conn, id, &all, true).await })
+    db.with(move |conn| async move { entry_dao::mark_read(&conn, id, &all, true).await })
         .await
         .expect("mark");
     let first = last_user_modified(&db, ids[0]).await;
@@ -814,18 +814,18 @@ async fn marking_read_a_second_time_preserves_the_original_user_timestamp() {
 
     // The `is_read <> ?1` guard means a repeat call cannot churn the timestamp.
     let all = ids.clone();
-    db.with(move |mut conn| async move { entry_dao::mark_read(&mut conn, id, &all, true).await })
+    db.with(move |conn| async move { entry_dao::mark_read(&conn, id, &all, true).await })
         .await
         .expect("mark again");
     assert_eq!(last_user_modified(&db, ids[0]).await, first);
 }
 
 async fn last_user_modified(db: &Db, id: EntryId) -> Option<i64> {
-    db.with(move |mut conn| async move {
+    db.with(move |conn| async move {
         Ok(
-            sqlx::query_scalar("SELECT lastUserModified FROM entry WHERE id = ?1")
+            query_scalar("SELECT lastUserModified FROM entry WHERE id = ?1")
                 .bind(id.micros())
-                .fetch_one(&mut *conn)
+                .fetch_one(&conn)
                 .await
                 .expect("row"),
         )
@@ -835,11 +835,11 @@ async fn last_user_modified(db: &Db, id: EntryId) -> Option<i64> {
 }
 
 async fn all_ids(db: &Db, id_user: i64) -> Vec<EntryId> {
-    db.with(move |mut conn| async move {
+    db.with(move |conn| async move {
         let ids: Vec<i64> =
-            sqlx::query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
+            query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
                 .bind(id_user)
-                .fetch_all(&mut *conn)
+                .fetch_all(&conn)
                 .await?;
         Ok(ids.into_iter().map(EntryId::from_micros).collect())
     })
@@ -855,7 +855,7 @@ async fn mark_all_read_respects_the_id_max_snapshot_fence() {
     for i in 0..4 {
         stage_entry(&db, id, feed, &format!("g{i}"), "T", 1_700_000_100 + i).await;
     }
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
@@ -863,15 +863,15 @@ async fn mark_all_read_respects_the_id_max_snapshot_fence() {
     // "Mark all as read" means everything the reader had loaded, not articles that arrived since.
     let fence = ids[1];
     let marked = db
-        .with(|mut conn| async move {
-            entry_dao::mark_read_all(&mut conn, id, fence, 1_700_099_999).await
+        .with(|conn| async move {
+            entry_dao::mark_read_all(&conn, id, fence, 1_700_099_999).await
         })
         .await
         .expect("mark all");
     assert_eq!(marked, 2, "only the two at or below the fence");
 
     let states = db
-        .with(|mut conn| async move { entry_dao::count_states(&mut conn, id).await })
+        .with(|conn| async move { entry_dao::count_states(&conn, id).await })
         .await
         .expect("counts");
     assert_eq!(states.unread, 2);
@@ -887,15 +887,15 @@ async fn cached_counters_track_entries_and_unreads() {
     for i in 0..3 {
         stage_entry(&db, id, feed, &format!("g{i}"), "T", 1_700_000_100 + i).await;
     }
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
-    db.with(|mut conn| async move { feed_dao::update_cached_values(&mut conn, &[feed]).await })
+    db.with(|conn| async move { feed_dao::update_cached_values(&conn, &[feed]).await })
         .await
         .expect("refresh counters");
     let f = db
-        .with(|mut conn| async move { feed_dao::find_by_id(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::find_by_id(&conn, feed, id).await })
         .await
         .expect("read")
         .expect("feed");
@@ -903,15 +903,15 @@ async fn cached_counters_track_entries_and_unreads() {
     assert_eq!(f.cache_nb_unreads, 3);
 
     let ids = all_ids(&db, id).await;
-    db.with(|mut conn| async move { entry_dao::mark_read(&mut conn, id, &ids[..1], true).await })
+    db.with(|conn| async move { entry_dao::mark_read(&conn, id, &ids[..1], true).await })
         .await
         .expect("mark");
-    db.with(|mut conn| async move { feed_dao::bump_cache_unreads(&mut conn, feed, -1).await })
+    db.with(|conn| async move { feed_dao::bump_cache_unreads(&conn, feed, -1).await })
         .await
         .expect("bump");
 
     let f = db
-        .with(|mut conn| async move { feed_dao::find_by_id(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::find_by_id(&conn, feed, id).await })
         .await
         .expect("read")
         .expect("feed");
@@ -924,11 +924,11 @@ async fn the_unread_counter_never_goes_negative() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
-    db.with(|mut conn| async move { feed_dao::bump_cache_unreads(&mut conn, feed, -5).await })
+    db.with(|conn| async move { feed_dao::bump_cache_unreads(&conn, feed, -5).await })
         .await
         .expect("bump");
     let f = db
-        .with(|mut conn| async move { feed_dao::find_by_id(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::find_by_id(&conn, feed, id).await })
         .await
         .expect("read")
         .expect("feed");
@@ -941,25 +941,25 @@ async fn truncating_a_feed_empties_it_and_forces_a_full_refetch() {
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "g1", "T", 1_700_000_100).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
-    db.with(|mut conn| async move {
-        feed_dao::update_last_update(&mut conn, feed, 1_700_000_200).await?;
-        feed_dao::update_cached_values(&mut conn, &[feed]).await?;
+    db.with(|conn| async move {
+        feed_dao::update_last_update(&conn, feed, 1_700_000_200).await?;
+        feed_dao::update_cached_values(&conn, &[feed]).await?;
         Ok(())
     })
     .await
     .expect("counters");
 
     let deleted = db
-        .with(|mut conn| async move { feed_dao::truncate_entries(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::truncate_entries(&conn, feed, id).await })
         .await
         .expect("truncate");
     assert_eq!(deleted, 1);
 
     let f = db
-        .with(|mut conn| async move { feed_dao::find_by_id(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::find_by_id(&conn, feed, id).await })
         .await
         .expect("read")
         .expect("feed");
@@ -977,7 +977,7 @@ async fn a_never_fetched_feed_is_due_immediately() {
     let id = create_user(&db, "alice").await;
     create_feed(&db, id, "https://example.com/f", None).await;
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, 1_700_000_000, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, 1_700_000_000, 10).await })
         .await
         .expect("due");
     assert_eq!(due.len(), 1);
@@ -988,22 +988,22 @@ async fn a_recently_refreshed_feed_is_not_due() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
-    db.with(|mut conn| async move {
-        feed_dao::update_last_update(&mut conn, feed, 1_700_000_000).await
+    db.with(|conn| async move {
+        feed_dao::update_last_update(&conn, feed, 1_700_000_000).await
     })
     .await
     .expect("refresh");
 
     // ttl is 0, so the owner's ttl_default (3600) applies.
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, 1_700_000_100, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, 1_700_000_100, 10).await })
         .await
         .expect("due");
     assert!(due.is_empty(), "100s into a 3600s ttl is not due");
 
     let due = db
         .with(
-            |mut conn| async move { feed_dao::list_due(&mut conn, 1_700_000_000 + 3600, 10).await },
+            |conn| async move { feed_dao::list_due(&conn, 1_700_000_000 + 3600, 10).await },
         )
         .await
         .expect("due");
@@ -1017,12 +1017,12 @@ async fn ttl_zero_uses_the_owners_default_not_a_global_one() {
     let bob = create_user(&db, "bob").await;
 
     // Bob's account is configured to poll every 60 seconds.
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         let cfg = UserConfig {
             ttl_default: 60,
             ..UserConfig::default()
         };
-        user_dao::update_config(&mut conn, bob, &cfg).await
+        user_dao::update_config(&conn, bob, &cfg).await
     })
     .await
     .expect("configure bob");
@@ -1030,9 +1030,9 @@ async fn ttl_zero_uses_the_owners_default_not_a_global_one() {
     let alice_feed = create_feed(&db, alice, "https://alice.example/f", None).await;
     let bob_feed = create_feed(&db, bob, "https://bob.example/f", None).await;
     let now = 1_700_000_000;
-    db.with(|mut conn| async move {
-        feed_dao::update_last_update(&mut conn, alice_feed, now).await?;
-        feed_dao::update_last_update(&mut conn, bob_feed, now).await?;
+    db.with(|conn| async move {
+        feed_dao::update_last_update(&conn, alice_feed, now).await?;
+        feed_dao::update_last_update(&conn, bob_feed, now).await?;
         Ok(())
     })
     .await
@@ -1040,7 +1040,7 @@ async fn ttl_zero_uses_the_owners_default_not_a_global_one() {
 
     // 120 seconds later: past bob's 60s default, well inside alice's 3600s.
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, now + 120, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, now + 120, 10).await })
         .await
         .expect("due");
     let ids: Vec<i64> = due.iter().map(|f| f.id).collect();
@@ -1053,14 +1053,14 @@ async fn muted_feeds_are_excluded_from_batch_refresh() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
-    db.with(|mut conn| async move {
-        feed_dao::update_ttl(&mut conn, feed, id, Ttl::new(3600, true)).await
+    db.with(|conn| async move {
+        feed_dao::update_ttl(&conn, feed, id, Ttl::new(3600, true)).await
     })
     .await
     .expect("mute");
 
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, 1_800_000_000, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, 1_800_000_000, 10).await })
         .await
         .expect("due");
     assert!(
@@ -1070,7 +1070,7 @@ async fn muted_feeds_are_excluded_from_batch_refresh() {
 
     // Still reachable when named explicitly, so the user can force a refresh.
     let direct = db
-        .with(|mut conn| async move { feed_dao::find_by_id(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::find_by_id(&conn, feed, id).await })
         .await
         .expect("read")
         .expect("feed");
@@ -1083,17 +1083,17 @@ async fn a_failed_feed_retries_on_its_error_timestamp() {
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     let now = 1_700_000_000;
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         // A success long ago, then a recent failure: the failure must dominate.
-        feed_dao::update_last_update(&mut conn, feed, now).await?;
-        feed_dao::update_last_error(&mut conn, feed, now + 3000).await?;
+        feed_dao::update_last_update(&conn, feed, now).await?;
+        feed_dao::update_last_error(&conn, feed, now + 3000).await?;
         Ok(())
     })
     .await
     .expect("fail");
 
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, now + 3100, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, now + 3100, 10).await })
         .await
         .expect("due");
     assert!(
@@ -1102,7 +1102,7 @@ async fn a_failed_feed_retries_on_its_error_timestamp() {
     );
 
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, now + 3000 + 3600, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, now + 3000 + 3600, 10).await })
         .await
         .expect("due");
     assert_eq!(due.len(), 1);
@@ -1114,16 +1114,16 @@ async fn due_feeds_are_ordered_oldest_first() {
     let id = create_user(&db, "alice").await;
     let a = create_feed(&db, id, "https://a.example/f", None).await;
     let b = create_feed(&db, id, "https://b.example/f", None).await;
-    db.with(|mut conn| async move {
-        feed_dao::update_last_update(&mut conn, b, 1_600_000_000).await?;
-        feed_dao::update_last_update(&mut conn, a, 1_690_000_000).await?;
+    db.with(|conn| async move {
+        feed_dao::update_last_update(&conn, b, 1_600_000_000).await?;
+        feed_dao::update_last_update(&conn, a, 1_690_000_000).await?;
         Ok(())
     })
     .await
     .expect("refresh");
 
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, 1_800_000_000, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, 1_800_000_000, 10).await })
         .await
         .expect("due");
     let ids: Vec<i64> = due.iter().map(|f| f.id).collect();
@@ -1135,12 +1135,12 @@ async fn feeds_of_a_disabled_user_are_not_refreshed() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     create_feed(&db, id, "https://example.com/f", None).await;
-    db.with(|mut conn| async move { user_dao::set_enabled(&mut conn, id, false).await })
+    db.with(|conn| async move { user_dao::set_enabled(&conn, id, false).await })
         .await
         .expect("disable");
 
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, 1_800_000_000, 10).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, 1_800_000_000, 10).await })
         .await
         .expect("due");
     assert!(due.is_empty());
@@ -1154,7 +1154,7 @@ async fn the_due_list_honours_its_limit() {
         create_feed(&db, id, &format!("https://example.com/f{i}"), None).await;
     }
     let due = db
-        .with(|mut conn| async move { feed_dao::list_due(&mut conn, 1_800_000_000, 2).await })
+        .with(|conn| async move { feed_dao::list_due(&conn, 1_800_000_000, 2).await })
         .await
         .expect("due");
     assert_eq!(due.len(), 2);
@@ -1168,16 +1168,16 @@ async fn problem_feeds_are_listed_for_the_reader_dialog() {
     let muted = create_feed(&db, id, "https://muted.example/f", None).await;
     create_feed(&db, id, "https://healthy.example/f", None).await;
 
-    db.with(|mut conn| async move {
-        feed_dao::update_last_error(&mut conn, failing, 1_700_000_000).await?;
-        feed_dao::update_ttl(&mut conn, muted, id, Ttl::new(3600, true)).await?;
+    db.with(|conn| async move {
+        feed_dao::update_last_error(&conn, failing, 1_700_000_000).await?;
+        feed_dao::update_ttl(&conn, muted, id, Ttl::new(3600, true)).await?;
         Ok(())
     })
     .await
     .expect("seed");
 
     let problems = db
-        .with(|mut conn| async move { feed_dao::list_with_problems(&mut conn, id).await })
+        .with(|conn| async move { feed_dao::list_with_problems(&conn, id).await })
         .await
         .expect("problems");
     assert_eq!(problems.len(), 2);
@@ -1195,24 +1195,24 @@ async fn labels_attach_detach_and_list_without_n_plus_one_queries() {
     for i in 0..3 {
         stage_entry(&db, id, feed, &format!("g{i}"), "T", 1_700_000_100 + i).await;
     }
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     let ids = all_ids(&db, id).await;
-    db.with(|mut conn| async move {
-        let todo = tag_dao::find_or_create(&mut conn, id, "todo").await?;
-        let read_later = tag_dao::find_or_create(&mut conn, id, "read-later").await?;
-        tag_dao::tag_entries(&mut conn, todo, &[ids[0].micros(), ids[1].micros()]).await?;
-        tag_dao::tag_entry(&mut conn, read_later, ids[1].micros(), true).await?;
+    db.with(|conn| async move {
+        let todo = tag_dao::find_or_create(&conn, id, "todo").await?;
+        let read_later = tag_dao::find_or_create(&conn, id, "read-later").await?;
+        tag_dao::tag_entries(&conn, todo, &[ids[0].micros(), ids[1].micros()]).await?;
+        tag_dao::tag_entry(&conn, read_later, ids[1].micros(), true).await?;
 
-        let on_first = tag_dao::labels_for_entry(&mut conn, ids[0].micros()).await?;
+        let on_first = tag_dao::labels_for_entry(&conn, ids[0].micros()).await?;
         assert_eq!(on_first.len(), 1);
         assert_eq!(on_first[0].name, "todo");
 
         // One query for the whole page.
         let all = tag_dao::labels_for_entries(
-            &mut conn,
+            &conn,
             &ids.iter().map(|i| i.micros()).collect::<Vec<_>>(),
         )
         .await?;
@@ -1224,16 +1224,16 @@ async fn labels_attach_detach_and_list_without_n_plus_one_queries() {
         );
 
         // Attaching twice is a no-op, not an error.
-        tag_dao::tag_entry(&mut conn, todo, ids[0].micros(), true).await?;
+        tag_dao::tag_entry(&conn, todo, ids[0].micros(), true).await?;
         assert_eq!(
-            tag_dao::labels_for_entry(&mut conn, ids[0].micros())
+            tag_dao::labels_for_entry(&conn, ids[0].micros())
                 .await?
                 .len(),
             1
         );
 
-        assert!(tag_dao::untag_entry(&mut conn, todo, ids[0].micros()).await?);
-        assert!(tag_dao::labels_for_entry(&mut conn, ids[0].micros())
+        assert!(tag_dao::untag_entry(&conn, todo, ids[0].micros()).await?);
+        assert!(tag_dao::labels_for_entry(&conn, ids[0].micros())
             .await?
             .is_empty());
         Ok(())
@@ -1249,17 +1249,17 @@ async fn label_counts_cover_total_and_unread() {
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "g1", "T", 1_700_000_100).await;
     stage_entry(&db, id, feed, "g2", "T", 1_700_000_200).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     let ids = all_ids(&db, id).await;
     let counts = db
-        .with(|mut conn| async move {
-            let todo = tag_dao::find_or_create(&mut conn, id, "todo").await?;
-            tag_dao::tag_entries(&mut conn, todo, &[ids[0].micros(), ids[1].micros()]).await?;
-            entry_dao::mark_read(&mut conn, id, &[ids[0]], true).await?;
-            let listed = tag_dao::list_with_counts(&mut conn, id).await?;
+        .with(|conn| async move {
+            let todo = tag_dao::find_or_create(&conn, id, "todo").await?;
+            tag_dao::tag_entries(&conn, todo, &[ids[0].micros(), ids[1].micros()]).await?;
+            entry_dao::mark_read(&conn, id, &[ids[0]], true).await?;
+            let listed = tag_dao::list_with_counts(&conn, id).await?;
             Ok(listed
                 .into_iter()
                 .map(|(tag, total, unread)| (tag.name, total, unread))
@@ -1277,29 +1277,29 @@ async fn deleting_a_label_unlinks_articles_but_does_not_delete_them() {
     let id = create_user(&db, "alice").await;
     let feed = create_feed(&db, id, "https://example.com/f", None).await;
     stage_entry(&db, id, feed, "g1", "T", 1_700_000_100).await;
-    db.with_writer(|mut conn| async move { entry_dao::commit_staged(&mut conn, id).await })
+    db.with_writer(|conn| async move { entry_dao::commit_staged(&conn, id).await })
         .await
         .expect("commit");
 
     let ids = all_ids(&db, id).await;
     let tag_id = db
-        .with(|mut conn| async move {
-            let tag = tag_dao::find_or_create(&mut conn, id, "todo").await?;
-            tag_dao::tag_entry(&mut conn, tag, ids[0].micros(), true).await?;
+        .with(|conn| async move {
+            let tag = tag_dao::find_or_create(&conn, id, "todo").await?;
+            tag_dao::tag_entry(&conn, tag, ids[0].micros(), true).await?;
             Ok(tag)
         })
         .await
         .expect("label");
 
-    db.with(|mut conn| async move { tag_dao::delete(&mut conn, tag_id, id).await })
+    db.with(|conn| async move { tag_dao::delete(&conn, tag_id, id).await })
         .await
         .expect("delete");
 
     assert_eq!(entry_count(&db, id).await, 1, "the article survives");
     let links: i64 = db
-        .with(|mut conn| async move {
-            let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entrytag")
-                .fetch_one(&mut *conn)
+        .with(|conn| async move {
+            let links: i64 = query_scalar("SELECT COUNT(*) FROM entrytag")
+                .fetch_one(&conn)
                 .await?;
             Ok(links)
         })
@@ -1313,17 +1313,17 @@ async fn renaming_a_label_keeps_its_links() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let tag_id = db
-        .with(|mut conn| async move { tag_dao::find_or_create(&mut conn, id, "todo").await })
+        .with(|conn| async move { tag_dao::find_or_create(&conn, id, "todo").await })
         .await
         .expect("create");
     let renamed = db
-        .with(|mut conn| async move { tag_dao::rename(&mut conn, tag_id, id, "later").await })
+        .with(|conn| async move { tag_dao::rename(&conn, tag_id, id, "later").await })
         .await
         .expect("rename");
     assert!(renamed);
 
     let tag = db
-        .with(|mut conn| async move { tag_dao::find_by_id(&mut conn, tag_id, id).await })
+        .with(|conn| async move { tag_dao::find_by_id(&conn, tag_id, id).await })
         .await
         .expect("read")
         .expect("tag");
@@ -1344,9 +1344,9 @@ async fn deleting_a_folder_orphans_its_feeds_rather_than_deleting_them() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let folder = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user: id,
                     name: "News",
@@ -1361,12 +1361,12 @@ async fn deleting_a_folder_orphans_its_feeds_rather_than_deleting_them() {
         .expect("folder");
     let feed = create_feed(&db, id, "https://example.com/f", Some(folder)).await;
 
-    db.with(|mut conn| async move { cat_dao::delete(&mut conn, folder, id).await })
+    db.with(|conn| async move { cat_dao::delete(&conn, folder, id).await })
         .await
         .expect("delete folder");
 
     let f = db
-        .with(|mut conn| async move { feed_dao::find_by_id(&mut conn, feed, id).await })
+        .with(|conn| async move { feed_dao::find_by_id(&conn, feed, id).await })
         .await
         .expect("read")
         .expect("feed survives");
@@ -1378,19 +1378,19 @@ async fn folders_reorder_and_read_back_in_sidebar_order() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let seeded = db
-        .with(|mut conn| async move { user_dao::default_category_id(&mut conn, id).await })
+        .with(|conn| async move { user_dao::default_category_id(&conn, id).await })
         .await
         .expect("read")
         .expect("the seeded Uncategorized folder");
 
     let ids: Vec<i64> = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let mut out = Vec::new();
             for name in ["Alpha", "Beta", "Gamma"] {
-                let position = cat_dao::next_position(&mut conn, id).await?;
+                let position = cat_dao::next_position(&conn, id).await?;
                 out.push(
                     cat_dao::insert(
-                        &mut conn,
+                        &conn,
                         &cat_dao::NewCategory {
                             id_user: id,
                             name,
@@ -1410,14 +1410,14 @@ async fn folders_reorder_and_read_back_in_sidebar_order() {
     // The sidebar always submits the complete ordering, so the seeded folder is included.
     let reordered = [ids[2], ids[0], seeded, ids[1]];
     let updated = db
-        .with(|mut conn| async move { cat_dao::reorder(&mut conn, id, &reordered).await })
+        .with(|conn| async move { cat_dao::reorder(&conn, id, &reordered).await })
         .await
         .expect("reorder");
     assert_eq!(updated, 4, "every folder in the list is repositioned");
 
     let names: Vec<String> = db
-        .with(|mut conn| async move {
-            Ok(cat_dao::list(&mut conn, id)
+        .with(|conn| async move {
+            Ok(cat_dao::list(&conn, id)
                 .await?
                 .into_iter()
                 .map(|c| c.name)
@@ -1433,12 +1433,12 @@ async fn positions_do_not_collide_when_folders_are_appended() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let positions: Vec<i64> = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let mut out = Vec::new();
             for name in ["Alpha", "Beta"] {
-                let position = cat_dao::next_position(&mut conn, id).await?;
+                let position = cat_dao::next_position(&conn, id).await?;
                 let cid = cat_dao::insert(
-                    &mut conn,
+                    &conn,
                     &cat_dao::NewCategory {
                         id_user: id,
                         name,
@@ -1449,7 +1449,7 @@ async fn positions_do_not_collide_when_folders_are_appended() {
                 )
                 .await?;
                 out.push(
-                    cat_dao::find_by_id(&mut conn, cid, id)
+                    cat_dao::find_by_id(&conn, cid, id)
                         .await?
                         .expect("folder")
                         .position,
@@ -1476,9 +1476,9 @@ async fn reordering_ignores_ids_the_user_does_not_own() {
     let alice = create_user(&db, "alice").await;
     let bob = create_user(&db, "bob").await;
     let bob_folder = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user: bob,
                     name: "Bob",
@@ -1493,13 +1493,13 @@ async fn reordering_ignores_ids_the_user_does_not_own() {
         .expect("bob folder");
 
     let updated = db
-        .with(|mut conn| async move { cat_dao::reorder(&mut conn, alice, &[bob_folder]).await })
+        .with(|conn| async move { cat_dao::reorder(&conn, alice, &[bob_folder]).await })
         .await
         .expect("reorder");
     assert_eq!(updated, 0, "alice cannot reorder bob's folder");
 
     let unchanged = db
-        .with(|mut conn| async move { cat_dao::find_by_id(&mut conn, bob_folder, bob).await })
+        .with(|conn| async move { cat_dao::find_by_id(&conn, bob_folder, bob).await })
         .await
         .expect("read")
         .expect("folder");
@@ -1513,8 +1513,8 @@ async fn sessions_expire_and_can_be_revoked() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let s = db
-        .with(|mut conn| async move {
-            session::create(&mut conn, id, 3600, Some("1.2.3.4"), Some("ua")).await
+        .with(|conn| async move {
+            session::create(&conn, id, 3600, Some("1.2.3.4"), Some("ua")).await
         })
         .await
         .expect("create");
@@ -1526,7 +1526,7 @@ async fn sessions_expire_and_can_be_revoked() {
 
     let sid = s.id.clone();
     let valid = db
-        .with(move |mut conn| async move { session::find_valid(&mut conn, &sid).await })
+        .with(move |conn| async move { session::find_valid(&conn, &sid).await })
         .await
         .expect("lookup")
         .expect("valid");
@@ -1535,12 +1535,12 @@ async fn sessions_expire_and_can_be_revoked() {
 
     let sid = s.id.clone();
     assert!(db
-        .with(move |mut conn| async move { session::revoke(&mut conn, &sid).await })
+        .with(move |conn| async move { session::revoke(&conn, &sid).await })
         .await
         .expect("revoke"));
     let sid = s.id.clone();
     assert!(db
-        .with(move |mut conn| async move { session::find_valid(&mut conn, &sid).await })
+        .with(move |conn| async move { session::find_valid(&conn, &sid).await })
         .await
         .expect("lookup")
         .is_none());
@@ -1551,14 +1551,14 @@ async fn a_session_for_a_disabled_account_stops_working() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let s = db
-        .with(|mut conn| async move { session::create(&mut conn, id, 3600, None, None).await })
+        .with(|conn| async move { session::create(&conn, id, 3600, None, None).await })
         .await
         .expect("create");
-    db.with(|mut conn| async move { user_dao::set_enabled(&mut conn, id, false).await })
+    db.with(|conn| async move { user_dao::set_enabled(&conn, id, false).await })
         .await
         .expect("disable");
     assert!(
-        db.with(|mut conn| async move { session::find_valid(&mut conn, &s.id).await })
+        db.with(|conn| async move { session::find_valid(&conn, &s.id).await })
             .await
             .expect("lookup")
             .is_none(),
@@ -1571,10 +1571,10 @@ async fn revoking_other_sessions_keeps_the_current_one() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let (keep, other) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             Ok((
-                session::create(&mut conn, id, 3600, None, None).await?,
-                session::create(&mut conn, id, 3600, None, None).await?,
+                session::create(&conn, id, 3600, None, None).await?,
+                session::create(&conn, id, 3600, None, None).await?,
             ))
         })
         .await
@@ -1583,17 +1583,17 @@ async fn revoking_other_sessions_keeps_the_current_one() {
 
     let keep_id = keep.id.clone();
     let revoked = db
-        .with(move |mut conn| async move { session::revoke_others(&mut conn, id, &keep_id).await })
+        .with(move |conn| async move { session::revoke_others(&conn, id, &keep_id).await })
         .await
         .expect("revoke others");
     assert_eq!(revoked, 1);
 
     let keep_id = keep.id.clone();
     let other_id = other.id.clone();
-    db.with(move |mut conn| async move {
-        assert!(session::find_valid(&mut conn, &keep_id).await?.is_some());
-        assert!(session::find_valid(&mut conn, &other_id).await?.is_none());
-        assert_eq!(session::list_for_user(&mut conn, id).await?.len(), 1);
+    db.with(move |conn| async move {
+        assert!(session::find_valid(&conn, &keep_id).await?.is_some());
+        assert!(session::find_valid(&conn, &other_id).await?.is_none());
+        assert_eq!(session::list_for_user(&conn, id).await?.len(), 1);
         Ok(())
     })
     .await
@@ -1605,16 +1605,16 @@ async fn expired_sessions_are_swept() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let live = db
-        .with(|mut conn| async move { session::create(&mut conn, id, 3600, None, None).await })
+        .with(|conn| async move { session::create(&conn, id, 3600, None, None).await })
         .await
         .expect("live");
-    db.with(|mut conn| async move {
+    db.with(|conn| async move {
         // Backdate a second session so it is already expired.
-        sqlx::query(
+        query(
             "INSERT INTO session (id, id_user, created_at, expires_at) VALUES ('old', ?1, 0, 1)",
         )
         .bind(id)
-        .execute(&mut *conn)
+        .execute(&conn)
         .await?;
         Ok(())
     })
@@ -1622,12 +1622,12 @@ async fn expired_sessions_are_swept() {
     .expect("backdate");
 
     let swept = db
-        .with(|mut conn| async move { session::sweep_expired(&mut conn).await })
+        .with(|conn| async move { session::sweep_expired(&conn).await })
         .await
         .expect("sweep");
     assert_eq!(swept, 1);
     assert!(db
-        .with(|mut conn| async move { session::find_valid(&mut conn, &live.id).await })
+        .with(|conn| async move { session::find_valid(&conn, &live.id).await })
         .await
         .expect("lookup")
         .is_some());
@@ -1640,7 +1640,7 @@ async fn user_config_round_trips_through_the_database() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
     let updated = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let cfg = UserConfig {
                 ttl_default: 900,
                 sort: "date".into(),
@@ -1648,8 +1648,8 @@ async fn user_config_round_trips_through_the_database() {
                 posts_per_page: 25,
                 ..UserConfig::default()
             };
-            user_dao::update_config(&mut conn, id, &cfg).await?;
-            Ok(user_dao::find_by_id(&mut conn, id)
+            user_dao::update_config(&conn, id, &cfg).await?;
+            Ok(user_dao::find_by_id(&conn, id)
                 .await?
                 .expect("user")
                 .config)
@@ -1672,10 +1672,10 @@ async fn user_config_round_trips_through_the_database() {
 async fn a_corrupt_config_falls_back_to_defaults_instead_of_locking_the_user_out() {
     let db = db().await;
     let id = create_user(&db, "alice").await;
-    db.with(|mut conn| async move {
-        sqlx::query("UPDATE user SET config = '{not json' WHERE id = ?1")
+    db.with(|conn| async move {
+        query("UPDATE user SET config = '{not json' WHERE id = ?1")
             .bind(id)
-            .execute(&mut *conn)
+            .execute(&conn)
             .await?;
         Ok(())
     })
@@ -1683,7 +1683,7 @@ async fn a_corrupt_config_falls_back_to_defaults_instead_of_locking_the_user_out
     .expect("corrupt");
 
     let user = db
-        .with(|mut conn| async move { user_dao::find_by_id(&mut conn, id).await })
+        .with(|conn| async move { user_dao::find_by_id(&conn, id).await })
         .await
         .expect("read")
         .expect("user still loads");

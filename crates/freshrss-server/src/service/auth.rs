@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use sqlx::SqliteConnection;
+use turso::Connection;
 
 use crate::config::{AppConfig, RegistrationConfig, RegistrationMode};
 use crate::db::dao::{session as session_dao, user as user_dao};
@@ -84,8 +84,8 @@ pub async fn register(db: &Db, config: &AppConfig, req: RegisterRequest) -> Resu
     User::validate_email(email.as_deref()).map_err(validation_error)?;
 
     let registration: RegistrationConfig = config.registration.clone();
-    db.with(move |mut conn| async move {
-        let existing = user_dao::count(&mut conn).await?;
+    db.with(move |conn| async move {
+        let existing = user_dao::count(&conn).await?;
         match registration.mode {
             RegistrationMode::Closed => return Err(Error::RegistrationClosed),
             RegistrationMode::FirstUserOnly if existing > 0 => {
@@ -100,14 +100,14 @@ pub async fn register(db: &Db, config: &AppConfig, req: RegisterRequest) -> Resu
         // This does reveal whether a username exists, which is a deliberate trade: a registration
         // form that says "try again" with no reason is unusable. The login path, where enumeration
         // actually matters, is timing-equalized and says only "invalid credentials".
-        if user_dao::find_by_username(&mut conn, &username)
+        if user_dao::find_by_username(&conn, &username)
             .await?
             .is_some()
         {
             return Err(Error::Conflict("that username is already taken".into()));
         }
         if let Some(addr) = email.as_deref() {
-            if user_dao::find_by_email(&mut conn, addr).await?.is_some() {
+            if user_dao::find_by_email(&conn, addr).await?.is_some() {
                 return Err(Error::Conflict(
                     "that email address is already registered".into(),
                 ));
@@ -117,7 +117,7 @@ pub async fn register(db: &Db, config: &AppConfig, req: RegisterRequest) -> Resu
         let is_admin = existing == 0 && registration.first_user_is_admin;
         let password_hash = hash_password(&req.password)?;
         let id = user_dao::insert(
-            &mut conn,
+            &conn,
             &user_dao::NewUser {
                 username: &username,
                 email: email.as_deref(),
@@ -126,7 +126,7 @@ pub async fn register(db: &Db, config: &AppConfig, req: RegisterRequest) -> Resu
             },
         )
         .await?;
-        user_dao::find_by_id(&mut conn, id)
+        user_dao::find_by_id(&conn, id)
             .await?
             .ok_or_else(|| Error::Internal("user vanished immediately after insert".into()))
     })
@@ -155,7 +155,7 @@ pub struct RegistrationPolicy {
 pub async fn registration_policy(db: &Db, config: &AppConfig) -> Result<RegistrationPolicy> {
     let mode = config.registration.mode;
     let existing = db
-        .with(move |mut conn| async move { user_dao::count(&mut conn).await })
+        .with(move |conn| async move { user_dao::count(&conn).await })
         .await?;
     let can_register = match mode {
         RegistrationMode::Open => true,
@@ -190,15 +190,15 @@ pub async fn create_user(
         .map(str::to_string);
     User::validate_email(email.as_deref()).map_err(validation_error)?;
 
-    db.with(move |mut conn| async move {
-        if user_dao::find_by_username(&mut conn, &username)
+    db.with(move |conn| async move {
+        if user_dao::find_by_username(&conn, &username)
             .await?
             .is_some()
         {
             return Err(Error::Conflict("that username is already taken".into()));
         }
         if let Some(addr) = email.as_deref() {
-            if user_dao::find_by_email(&mut conn, addr).await?.is_some() {
+            if user_dao::find_by_email(&conn, addr).await?.is_some() {
                 return Err(Error::Conflict(
                     "that email address is already registered".into(),
                 ));
@@ -206,7 +206,7 @@ pub async fn create_user(
         }
         let password_hash = hash_password(password)?;
         let id = user_dao::insert(
-            &mut conn,
+            &conn,
             &user_dao::NewUser {
                 username: &username,
                 email: email.as_deref(),
@@ -215,7 +215,7 @@ pub async fn create_user(
             },
         )
         .await?;
-        user_dao::find_by_id(&mut conn, id)
+        user_dao::find_by_id(&conn, id)
             .await?
             .ok_or_else(|| Error::Internal("user vanished immediately after insert".into()))
     })
@@ -254,23 +254,23 @@ pub async fn login(
     let ttl = i64::from(config.session.max_age_days) * 86_400;
     let ip = client.ip.map(str::to_owned);
     let user_agent = client.user_agent.map(str::to_owned);
-    db.with(move |mut conn| async move {
-        let user = authenticate(&mut conn, identifier, &req.password).await?;
+    db.with(move |conn| async move {
+        let user = authenticate(&conn, identifier, &req.password).await?;
         let session = session_dao::create(
-            &mut conn,
+            &conn,
             user.id,
             ttl,
             ip.as_deref(),
             user_agent.as_deref(),
         )
         .await?;
-        user_dao::touch_last_seen(&mut conn, user.id).await?;
+        user_dao::touch_last_seen(&conn, user.id).await?;
 
         // Upgrade a hash stored under older parameters while we have the plaintext anyway. This is
         // the only moment it is possible, so skipping it would leave the hash weak forever.
         if needs_rehash(&user.password_hash) {
             let fresh = hash_password(&req.password)?;
-            user_dao::update_password(&mut conn, user.id, &fresh).await?;
+            user_dao::update_password(&conn, user.id, &fresh).await?;
         }
         Ok((user, session))
     })
@@ -279,7 +279,7 @@ pub async fn login(
 
 /// The shared credential check, so `login` and any future token-based path agree.
 async fn authenticate(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     identifier: &str,
     password: &str,
 ) -> Result<User> {
@@ -320,8 +320,8 @@ fn dummy_hash() -> &'static str {
 }
 
 pub async fn logout(db: &Db, session_id: &str) -> Result<()> {
-    db.with(move |mut conn| async move {
-        session_dao::revoke(&mut conn, session_id).await?;
+    db.with(move |conn| async move {
+        session_dao::revoke(&conn, session_id).await?;
         Ok(())
     })
     .await
@@ -329,11 +329,11 @@ pub async fn logout(db: &Db, session_id: &str) -> Result<()> {
 
 /// Resolves a session cookie to a user, or `None` when absent, expired or revoked.
 pub async fn resolve_session(db: &Db, session_id: &str) -> Result<Option<User>> {
-    db.with(move |mut conn| async move {
-        let Some(session) = session_dao::find_valid(&mut conn, session_id).await? else {
+    db.with(move |conn| async move {
+        let Some(session) = session_dao::find_valid(&conn, session_id).await? else {
             return Ok(None);
         };
-        user_dao::find_by_id(&mut conn, session.id_user).await
+        user_dao::find_by_id(&conn, session.id_user).await
     })
     .await
 }
@@ -354,8 +354,8 @@ pub async fn change_password(
     let next = next.to_owned();
     let keep_session = keep_session.map(str::to_owned);
 
-    db.with(move |mut conn| async move {
-        let user = user_dao::find_by_id(&mut conn, id_user)
+    db.with(move |conn| async move {
+        let user = user_dao::find_by_id(&conn, id_user)
             .await?
             .ok_or_else(|| Error::NotFound(format!("user {id_user}")))?;
         if !verify_password(&current, &user.password_hash) {
@@ -364,10 +364,10 @@ pub async fn change_password(
         // Hashed only once the old password has been proved, so a wrong `current` costs no argon2
         // run — the same reason `register` checks for a taken username before hashing.
         let hash = hash_password(&next)?;
-        user_dao::update_password(&mut conn, id_user, &hash).await?;
+        user_dao::update_password(&conn, id_user, &hash).await?;
         let revoked = match keep_session.as_deref() {
-            Some(sid) => session_dao::revoke_others(&mut conn, id_user, sid).await?,
-            None => session_dao::revoke_for_user(&mut conn, id_user).await?,
+            Some(sid) => session_dao::revoke_others(&conn, id_user, sid).await?,
+            None => session_dao::revoke_for_user(&conn, id_user).await?,
         };
         Ok(revoked)
     })
@@ -392,13 +392,13 @@ pub async fn set_api_password(db: &Db, username: &str, password: &str) -> Result
     User::validate_password(password).map_err(validation_error)?;
     let password_hash = hash_password(password)?;
     let fever_key = fever_key(&username, password);
-    db.with(move |mut conn| async move {
-        let Some(mut user) = user_dao::find_by_username(&mut conn, &username).await? else {
+    db.with(move |conn| async move {
+        let Some(mut user) = user_dao::find_by_username(&conn, &username).await? else {
             return Err(Error::NotFound(format!("user {username}")));
         };
         user.config.api_password_hash = Some(password_hash);
         user.config.fever_key = Some(fever_key);
-        user_dao::update_config(&mut conn, user.id, &user.config).await?;
+        user_dao::update_config(&conn, user.id, &user.config).await?;
         Ok(user)
     })
     .await
@@ -456,8 +456,8 @@ pub async fn greader_user(
 ) -> Result<Option<User>> {
     let username = username.to_owned();
     let token = token.to_owned();
-    db.with(move |mut conn| async move {
-        let Some(user) = user_dao::find_by_username(&mut conn, &username).await? else {
+    db.with(move |conn| async move {
+        let Some(user) = user_dao::find_by_username(&conn, &username).await? else {
             return Ok(None);
         };
         if !user.enabled {
@@ -484,8 +484,8 @@ pub async fn greader_user(
 pub async fn client_login(db: &Db, username: &str, password: &str) -> Result<User> {
     let username = username.trim().to_string();
     let password = password.to_owned();
-    db.with(move |mut conn| async move {
-        let Some(user) = user_dao::find_by_username(&mut conn, &username).await? else {
+    db.with(move |conn| async move {
+        let Some(user) = user_dao::find_by_username(&conn, &username).await? else {
             return Err(Error::NotFound(format!("user {username}")));
         };
         let Some(hash) = user.config.api_password_hash.as_deref() else {
@@ -502,7 +502,7 @@ pub async fn client_login(db: &Db, username: &str, password: &str) -> Result<Use
 /// The Fever reverse lookup: the key names the user, so the key is the index.
 pub async fn fever_user(db: &Db, key: &str) -> Result<Option<User>> {
     let key = key.to_lowercase();
-    db.with(move |mut conn| async move { user_dao::find_by_fever_key(&mut conn, &key).await })
+    db.with(move |conn| async move { user_dao::find_by_fever_key(&conn, &key).await })
         .await
 }
 

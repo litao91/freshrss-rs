@@ -121,6 +121,7 @@ async fn tick(
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::query_scalar;
     use freshrss_feed::http::{FixtureFetcher, FixtureResponse};
 
     use crate::db::dao::{feed as feed_dao, user as user_dao};
@@ -147,9 +148,9 @@ mod tests {
 </channel></rss>"#;
 
     async fn seeded(db: &Db) -> Feed {
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             let id_user = user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -159,8 +160,8 @@ mod tests {
             )
             .await?;
             let mut feed = Feed::new(id_user, URL, "Tick");
-            feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
-            feed.id = feed_dao::insert(&mut conn, &feed).await?;
+            feed.category = user_dao::default_category_id(&conn, id_user).await?;
+            feed.id = feed_dao::insert(&conn, &feed).await?;
             Ok(feed)
         })
         .await
@@ -168,10 +169,10 @@ mod tests {
     }
 
     async fn entry_count(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
-            Ok(sqlx::query_scalar("SELECT COUNT(*) FROM entry")
-                .fetch_one(&mut *conn)
-                .await?)
+        db.with(|conn| async move {
+            query_scalar("SELECT COUNT(*) FROM entry")
+                .fetch_one(&conn)
+                .await
         })
         .await
         .expect("counted")

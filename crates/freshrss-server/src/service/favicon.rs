@@ -132,7 +132,7 @@ fn default_icon_url(feed: &Feed) -> Option<String> {
 /// A cached icon for this exact address, when it is still within the TTL.
 async fn fresh(db: &Db, id_feed: i64, url: &str, now: i64) -> Result<Option<Icon>> {
     let cached = db
-        .with(move |mut conn| async move { favicon_dao::find(&mut conn, id_feed).await })
+        .with(move |conn| async move { favicon_dao::find(&conn, id_feed).await })
         .await?;
     Ok(cached
         .filter(|row| {
@@ -150,8 +150,8 @@ async fn store(db: &Db, id_feed: i64, url: &str, icon: &Icon, now: i64) -> Resul
     let url = url.to_owned();
     let content_type = icon.content_type.clone();
     let bytes = icon.bytes.clone();
-    db.with(move |mut conn| async move {
-        favicon_dao::upsert(&mut conn, id_feed, &url, &content_type, &bytes, now).await
+    db.with(move |conn| async move {
+        favicon_dao::upsert(&conn, id_feed, &url, &content_type, &bytes, now).await
     })
     .await
 }
@@ -198,9 +198,9 @@ mod tests {
     /// A feed row, with `feedIconUrl` set to `icon_url` when one is given.
     async fn setup(db: &Db, icon_url: Option<&str>) -> Feed {
         let icon_url = icon_url.map(str::to_owned);
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             let id_user = user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -211,11 +211,11 @@ mod tests {
             .await?;
             let mut feed = Feed::new(id_user, FEED_URL, "Example");
             feed.website = "https://e.example/".into();
-            feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
+            feed.category = user_dao::default_category_id(&conn, id_user).await?;
             if let Some(url) = icon_url {
                 feed.attributes.set(keys::FEED_ICON_URL, url);
             }
-            feed.id = feed_dao::insert(&mut conn, &feed).await?;
+            feed.id = feed_dao::insert(&conn, &feed).await?;
             Ok(feed)
         })
         .await

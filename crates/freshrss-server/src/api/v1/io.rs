@@ -111,8 +111,8 @@ pub async fn feed_icon(
     let id_user = user.id;
     let feed = state
         .db
-        .with(move |mut conn| async move {
-            feed_dao::find_by_id(&mut conn, id, id_user)
+        .with(move |conn| async move {
+            feed_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("feed {id}")))
         })
@@ -202,14 +202,14 @@ mod tests {
     async fn seed_feed(db: &Db, id_user: i64, url: &str, icon: Option<&str>) -> i64 {
         let url = url.to_owned();
         let icon = icon.map(str::to_owned);
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             let mut feed = Feed::new(id_user, &url, "Example");
             feed.website = "https://e.example/".into();
-            feed.category = crate::db::dao::user::default_category_id(&mut conn, id_user).await?;
+            feed.category = crate::db::dao::user::default_category_id(&conn, id_user).await?;
             if let Some(icon) = icon {
                 feed.attributes.set(keys::FEED_ICON_URL, icon);
             }
-            feed_dao::insert(&mut conn, &feed).await
+            feed_dao::insert(&conn, &feed).await
         })
         .await
         .expect("seeded")

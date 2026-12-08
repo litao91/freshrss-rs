@@ -9,7 +9,8 @@
 //! safe response to changing [`freshrss_search::fold`], because a half-old half-new index of folded
 //! values would answer the same query differently for two articles.
 
-use sqlx::SqliteConnection;
+use crate::db::query::{Row, query, query_as};
+use turso::Connection;
 
 use crate::db::dao::meta;
 use crate::error::Result;
@@ -30,7 +31,7 @@ const META_KEY: &str = "fold_version";
 const CHUNK: i64 = 500;
 
 /// One row whose folds are still at the default, read back with the values they mirror.
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 struct Unfolded {
     id: i64,
     title: String,
@@ -40,11 +41,24 @@ struct Unfolded {
     tags: String,
 }
 
+impl crate::db::query::FromRow for Unfolded {
+    fn from_row(row: &crate::db::query::Row) -> Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            title: row.try_get("title")?,
+            content: row.try_get("content")?,
+            author: row.try_get("author")?,
+            link: row.try_get("link")?,
+            tags: row.try_get("tags")?,
+        })
+    }
+}
+
 /// Rewrites every folded column whose row predates the current fold.
 ///
 /// Returns the number of rows touched, for the startup log. Cheap when nothing needs doing: one
 /// `meta` read and, if the version matches, nothing else.
-pub async fn ensure(conn: &mut SqliteConnection) -> Result<usize> {
+pub async fn ensure(conn: &Connection) -> Result<usize> {
     if meta::get(conn, META_KEY).await?.as_deref() == Some(FOLD_VERSION) {
         return Ok(0);
     }
@@ -53,29 +67,29 @@ pub async fn ensure(conn: &mut SqliteConnection) -> Result<usize> {
     Ok(touched)
 }
 
-async fn backfill_entries(conn: &mut SqliteConnection) -> Result<usize> {
+async fn backfill_entries(conn: &Connection) -> Result<usize> {
     let mut touched = 0;
     loop {
         // Rows still on the default are exactly the ones that need work, so the pass converges and a
         // second run is a no-op even if the version write was lost.
-        let rows: Vec<Unfolded> = sqlx::query_as(
+        let rows: Vec<Unfolded> = query_as(
             "SELECT id, title, content, author, link, tags FROM entry
               WHERE title_folded = '' AND title <> ''
               ORDER BY id LIMIT ?",
         )
         .bind(CHUNK)
-        .fetch_all(&mut *conn)
+        .fetch_all(conn)
         .await?;
         if rows.is_empty() {
             // Titles can legitimately be empty, and their fold is empty too, so the loop above would
             // skip them forever; pick those up by content instead.
-            let rest: Vec<Unfolded> = sqlx::query_as(
+            let rest: Vec<Unfolded> = query_as(
                 "SELECT id, title, content, author, link, tags FROM entry
                   WHERE title_folded = '' AND content_folded = '' AND (title = '' OR content <> '')
                   ORDER BY id LIMIT ?",
             )
             .bind(CHUNK)
-            .fetch_all(&mut *conn)
+            .fetch_all(conn)
             .await?;
             if rest.is_empty() {
                 return Ok(touched);
@@ -87,11 +101,9 @@ async fn backfill_entries(conn: &mut SqliteConnection) -> Result<usize> {
     }
 }
 
-async fn update_entries(conn: &mut SqliteConnection, rows: &[Unfolded]) -> Result<usize> {
+async fn update_entries(conn: &Connection, rows: &[Unfolded]) -> Result<usize> {
     for row in rows {
-        // sqlx caches prepared statements per connection, so this is one `sqlite3_prepare` for the
-        // whole chunk rather than one per row.
-        sqlx::query(
+        query(
             "UPDATE entry SET
                  title_folded = ?2, content_folded = ?3, author_folded = ?4,
                  link_folded = ?5, tags_folded = ?6
@@ -103,25 +115,24 @@ async fn update_entries(conn: &mut SqliteConnection, rows: &[Unfolded]) -> Resul
         .bind(freshrss_search::fold(&row.author))
         .bind(freshrss_search::fold(&row.link))
         .bind(freshrss_search::fold(&row.tags))
-        .execute(&mut *conn)
+        .execute(conn)
         .await?;
     }
     Ok(rows.len())
 }
 
-async fn backfill_tags(conn: &mut SqliteConnection) -> Result<usize> {
-    let rows: Vec<(i64, String)> = sqlx::query("SELECT id, name FROM tag WHERE name_folded = ''")
-        .map(|row: sqlx::sqlite::SqliteRow| {
-            use sqlx::Row as _;
-            (row.get::<i64, _>("id"), row.get::<String, _>("name"))
+async fn backfill_tags(conn: &Connection) -> Result<usize> {
+    let rows: Vec<(i64, String)> = query("SELECT id, name FROM tag WHERE name_folded = ''")
+        .map(|row: &Row| {
+                        (row.get::<i64>("id"), row.get::<String>("name"))
         })
-        .fetch_all(&mut *conn)
+        .fetch_all(conn)
         .await?;
     for (id, name) in &rows {
-        sqlx::query("UPDATE tag SET name_folded = ?2 WHERE id = ?1")
+        query("UPDATE tag SET name_folded = ?2 WHERE id = ?1")
             .bind(*id)
             .bind(freshrss_search::fold(name))
-            .execute(&mut *conn)
+            .execute(conn)
             .await?;
     }
     Ok(rows.len())
@@ -135,9 +146,9 @@ mod tests {
     use crate::db::Db;
 
     async fn user(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -156,24 +167,24 @@ mod tests {
     /// `Db::in_memory` already ran one at startup and recorded the version, so a bare `ensure` here
     /// would correctly report "nothing to do" and test nothing.
     async fn rerun(db: &Db) -> usize {
-        db.with(|mut conn| async move {
-            meta::set(&mut conn, META_KEY, "0").await?;
-            ensure(&mut conn).await
+        db.with(|conn| async move {
+            meta::set(&conn, META_KEY, "0").await?;
+            ensure(&conn).await
         })
         .await
         .expect("backfill")
     }
 
     async fn feed(db: &Db, id_user: i64) {
-        db.with(|mut conn| async move {
-            Ok(sqlx::query(
+        db.with(|conn| async move {
+            query(
                 "INSERT INTO feed (id, id_user, url, kind, name, lastUpdate, priority, error, ttl,
                                     cache_nbEntries, cache_nbUnreads)
                  VALUES (1, ?1, 'https://e.example/f.xml', 0, 'F', 0, 10, 0, 0, 0, 0)",
             )
             .bind(id_user)
-            .execute(&mut *conn)
-            .await?)
+            .execute(&conn)
+            .await
         })
         .await
         .expect("feed");
@@ -183,8 +194,8 @@ mod tests {
     async fn insert_unfolded(db: &Db, id_user: i64, id: i64, title: &str, tags: &str) {
         let title = title.to_owned();
         let tags = tags.to_owned();
-        db.with(|mut conn| async move {
-            Ok(sqlx::query(
+        db.with(|conn| async move {
+            query(
                 "INSERT INTO entry
                    (id, id_user, guid, title, author, content, link, date, lastSeen, hash,
                     is_read, is_favorite, id_feed, tags)
@@ -196,8 +207,8 @@ mod tests {
             .bind(vec![7u8; 16])
             .bind(tags)
             .bind(format!("g-{id}"))
-            .execute(&mut *conn)
-            .await?)
+            .execute(&conn)
+            .await
         })
         .await
         .expect("insert");
@@ -207,7 +218,7 @@ mod tests {
     async fn a_current_database_is_untouched() {
         let store = db().await;
         let n = store
-            .with(|mut conn| async move { ensure(&mut conn).await })
+            .with(|conn| async move { ensure(&conn).await })
             .await
             .expect("ensure");
         assert_eq!(n, 0, "a fresh database has nothing to backfill");
@@ -229,14 +240,13 @@ mod tests {
         assert_eq!(touched, 2);
 
         let (title, tags): (String, String) = store
-            .with(|mut conn| async move {
-                let row = sqlx::query("SELECT title_folded, tags_folded FROM entry WHERE id = 100")
-                    .fetch_one(&mut *conn)
+            .with(|conn| async move {
+                let row = query("SELECT title_folded, tags_folded FROM entry WHERE id = 100")
+                    .fetch_one(&conn)
                     .await?;
-                use sqlx::Row as _;
-                Ok((
-                    row.get::<String, _>("title_folded"),
-                    row.get::<String, _>("tags_folded"),
+                                Ok((
+                    row.get::<String>("title_folded"),
+                    row.get::<String>("tags_folded"),
                 ))
             })
             .await
@@ -276,13 +286,11 @@ mod tests {
         // wrong-but-present fold is rewritten only by a full pass, which is what bumping
         // FOLD_VERSION triggers in a real deployment.
         store
-            .with(|mut conn| async move {
-                meta::set(&mut conn, META_KEY, "0").await?;
-                Ok(
-                    sqlx::query("UPDATE entry SET title_folded = '' WHERE id = 1")
-                        .execute(&mut *conn)
-                        .await?,
-                )
+            .with(|conn| async move {
+                meta::set(&conn, META_KEY, "0").await?;
+                query("UPDATE entry SET title_folded = '' WHERE id = 1")
+                        .execute(&conn)
+                        .await
             })
             .await
             .expect("age it");
@@ -297,17 +305,17 @@ mod tests {
         let store = db().await;
         let id_user = user(&store).await;
         store
-            .with(|mut conn| async move {
-                sqlx::query(
+            .with(|conn| async move {
+                query(
                     "INSERT INTO tag (id_user, name, name_folded) VALUES (?1, 'Étiquette', '')",
                 )
                 .bind(id_user)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
                 // `Db::in_memory` already ran a pass at startup and recorded the version, so move
                 // it back to stand in for "this row predates the current fold".
-                meta::set(&mut conn, META_KEY, "0").await?;
-                ensure(&mut conn).await
+                meta::set(&conn, META_KEY, "0").await?;
+                ensure(&conn).await
             })
             .await
             .expect("labels");
@@ -324,8 +332,8 @@ mod tests {
         let store = db().await;
         let id_user = user(&store).await;
         store
-            .with(|mut conn| async move {
-                crate::db::dao::tag::insert(&mut conn, id_user, "Étiquette").await
+            .with(|conn| async move {
+                crate::db::dao::tag::insert(&conn, id_user, "Étiquette").await
             })
             .await
             .expect("dao fold");

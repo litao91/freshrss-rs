@@ -6,9 +6,10 @@
 //! write one — folded search columns included. A harness that skipped those would be comparing the
 //! search backends against empty strings.
 
+use freshrss_server::db::query::query;
 use freshrss_server::db::Db;
 use freshrss_server::Result;
-use sqlx::SqliteConnection;
+use turso::Connection;
 
 /// A migrated in-memory database.
 pub(crate) async fn db() -> Db {
@@ -39,8 +40,8 @@ pub(crate) struct SeededEntry {
 }
 
 /// Inserts `row` into `entry`, computing its folded search columns from the plain text.
-pub(crate) async fn insert_entry(conn: &mut SqliteConnection, row: &SeededEntry) -> Result<()> {
-    sqlx::query(
+pub(crate) async fn insert_entry(conn: &Connection, row: &SeededEntry) -> Result<()> {
+    query(
         "INSERT INTO entry
            (id, id_user, guid, title, author, content, link, date, lastSeen,
             lastModified, lastUserModified, hash, is_read, is_favorite, id_feed, tags,
@@ -68,7 +69,7 @@ pub(crate) async fn insert_entry(conn: &mut SqliteConnection, row: &SeededEntry)
     .bind(freshrss_search::fold(&row.author))
     .bind(freshrss_search::fold(&row.link))
     .bind(freshrss_search::fold(&row.tags))
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(())
 }

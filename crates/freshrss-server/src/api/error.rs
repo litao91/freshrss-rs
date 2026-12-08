@@ -210,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_errors_are_reported_as_internal() {
-        let (status, body) = envelope(Error::from(sqlx::Error::RowNotFound)).await;
+        let (status, body) = envelope(Error::RowNotFound).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body["error"]["code"], "db");
         assert_eq!(body["error"]["message"], "an internal error occurred");

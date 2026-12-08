@@ -164,9 +164,9 @@ mod tests {
     use super::*;
 
     async fn user(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -246,15 +246,15 @@ mod tests {
         let feeds: i64 = scalar(&store, "SELECT COUNT(*) FROM feed").await;
         assert_eq!(feeds, pack.feeds.len() as i64);
         let folder = store
-            .with(move |mut conn| async move {
-                cat_dao::find_by_name(&mut conn, id_user, pack.name).await
+            .with(move |conn| async move {
+                cat_dao::find_by_name(&conn, id_user, pack.name).await
             })
             .await
             .expect("query")
             .expect("folder created");
         let filed = store
-            .with(move |mut conn| async move {
-                feed_dao::list_by_category(&mut conn, id_user, folder.id).await
+            .with(move |conn| async move {
+                feed_dao::list_by_category(&conn, id_user, folder.id).await
             })
             .await
             .expect("query");

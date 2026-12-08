@@ -1,13 +1,12 @@
-//! SQLite access: the connection pool, per-connection setup, and the one place work borrows a
-//! connection.
+//! Database access over turso, the SQLite-compatible engine.
 //!
-//! DAOs are `async fn(&mut SqliteConnection, …) -> Result<T>` and otherwise read like synchronous
-//! code: [`Db::with`] is the only place a connection is acquired, so DAO unit tests need no
-//! mocking and a transaction is just `conn.begin().await`.
+//! DAOs are `async fn(&mut Connection, …)` and otherwise read like synchronous code: [`Db::with`] is
+//! the only place a connection is borrowed, so DAO unit tests need no mocking and a transaction is
+//! just `conn.unchecked_transaction().await`.
 //!
 //! Writes that touch `entry`/`entrytmp` go through [`Db::with_writer`], which serializes them on an
-//! in-process mutex. SQLite is single-writer; without this the scheduler and user mutations
-//! interleave into `SQLITE_BUSY` storms that `busy_timeout` only papers over.
+//! in-process mutex. The engine tolerates concurrent writers better than SQLite did, but the mutex
+//! also keeps the read-modify-write sequences in the refresh pipeline from interleaving.
 //!
 //! The mutex is a contention measure, not a correctness one, and nothing load-bearing may depend on
 //! it: it exists per process, so two server instances sharing one database file have no mutex
@@ -16,58 +15,59 @@
 
 pub mod dao;
 pub mod fold;
+pub mod migrate;
+pub mod query;
+
+#[cfg(test)]
+mod spike;
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::pool::PoolConnection;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Sqlite, SqliteConnection, SqlitePool};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
+use turso::{Builder, Connection, Database};
 
 use crate::config::DatabaseConfig;
 use crate::error::{Error, Result};
 
-/// A connection borrowed from the pool for the duration of one [`Db::with`] call.
-pub type Pooled = PoolConnection<Sqlite>;
-
-/// The schema this binary knows how to build, embedded at compile time.
-///
-/// `sqlx::migrate!` lives behind sqlx's `macros` feature, which this crate does not enable: there
-/// is no compile-time database to check against, and turning it on would only add the `query!`
-/// family that every statement in [`dao`] deliberately avoids. This is the same proc macro that
-/// path expands to.
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::sqlx_macros::migrate!("./migrations");
+/// A connection borrowed for the duration of one [`Db::with`] call.
+pub type Pooled = Connection;
 
 /// The marker this port writes into `meta` to say that text columns hold clean UTF-8 rather than
 /// FreshRSS's HTML-encoded form. See [`Db::refuse_html_encoded`].
 pub const TEXT_ENCODING: &str = "utf8-plain";
 
-/// A SQLite-backed store. Cheap to clone (the pool is `Arc`-shared).
-#[derive(Clone)]
+/// A turso-backed store. Cheap to clone (the engine handle is `Arc`-shared).
+#[derive(Clone, Debug)]
 pub struct Db {
-    pool: SqlitePool,
+    db: Database,
+    /// `:memory:` databases are per-connection, so tests share one connection instead of a pool.
+    mem: Option<Connection>,
+    permits: Arc<Semaphore>,
     writer: Arc<Mutex<()>>,
+    busy: Duration,
 }
 
-/// The connection setup every pool entry gets, as sqlx applies it on connect.
-fn connect_options(
-    filename: impl AsRef<std::path::Path>,
-    busy_timeout: Duration,
-) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
-        .filename(filename)
-        .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true)
-        .busy_timeout(busy_timeout)
-        // Negative value = KiB, so this is a 16 MiB page cache.
-        .pragma("cache_size", "-16000")
-        .pragma("temp_store", "MEMORY")
+/// The per-connection setup every borrow gets.
+async fn connect(db: &Database, busy: Duration) -> Result<Connection> {
+    let conn = db.connect()?;
+    conn.busy_timeout(busy)?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA cache_size = -16000;
+         PRAGMA temp_store = MEMORY;",
+    )
+    .await?;
+    Ok(conn)
 }
 
 impl Db {
     /// Opens (creating the file and parent directory if needed) and migrates the database.
+    ///
+    /// A file written by the sqlx build opens as-is: turso reads the SQLite file format, and
+    /// [`migrate::run`] adopts the old bookkeeping so no migration re-runs over live rows.
     pub async fn open(cfg: &DatabaseConfig) -> Result<Self> {
         if let Some(parent) = cfg.path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -77,70 +77,84 @@ impl Db {
                 })?;
             }
         }
-
-        let options = connect_options(
-            &cfg.path,
-            Duration::from_millis(u64::from(cfg.busy_timeout_ms)),
-        )
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal);
-
-        Self::build(options, cfg.pool_size.max(1)).await
-    }
-
-    /// A private, single-connection `:memory:` database for tests.
-    ///
-    /// The pool is capped at one connection because each `:memory:` connection is its own
-    /// database — a larger pool would hand tests an empty schema at random. Recycling is off for
-    /// the same reason: a connection retired by the idle reaper would come back empty.
-    pub async fn in_memory() -> Result<Self> {
-        let options = connect_options(":memory:", Duration::from_secs(5));
-        Self::build(options, 1).await
-    }
-
-    async fn build(options: SqliteConnectOptions, max_connections: u32) -> Result<Self> {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(max_connections)
-            .min_connections(1)
-            .idle_timeout(None)
-            .max_lifetime(None)
-            .acquire_timeout(Duration::from_secs(10))
-            .connect_with(options)
-            .await?;
-
+        let busy = Duration::from_millis(u64::from(cfg.busy_timeout_ms));
+        let path = cfg.path.to_str().ok_or_else(|| {
+            Error::Internal(format!("database path {} is not valid UTF-8", cfg.path.display()))
+        })?;
+        let db = Builder::new_local(path).build().await?;
+        let conn = connect(&db, busy).await?;
+        let mut rows = conn.query("PRAGMA journal_mode = WAL", ()).await?;
+        while rows.next().await?.is_some() {}
         let db = Self {
-            pool,
+            db,
+            mem: None,
+            permits: Arc::new(Semaphore::new(cfg.pool_size.max(1) as usize)),
             writer: Arc::new(Mutex::new(())),
+            busy,
         };
-        // Migrate eagerly so a bad schema fails at startup rather than on the first request.
-        MIGRATOR.run(&db.pool).await?;
-        db.refuse_html_encoded().await?;
-        // Rows written before the folded search columns existed carry the empty default, which
-        // would make every search over them match nothing.
-        let folded = db
-            .with(|mut conn| async move { fold::ensure(&mut conn).await })
-            .await?;
-        if folded > 0 {
-            tracing::info!(rows = folded, "backfilled folded search columns");
-        }
+        db.migrate_and_check(&conn).await?;
         Ok(db)
     }
 
-    /// Runs `f` with a connection borrowed from the pool.
+    /// A private, single-connection `:memory:` database for tests.
+    pub async fn in_memory() -> Result<Self> {
+        let busy = Duration::from_secs(5);
+        let db = Builder::new_local(":memory:").build().await?;
+        let conn = connect(&db, busy).await?;
+        let db = Self {
+            db,
+            mem: Some(conn.clone()),
+            permits: Arc::new(Semaphore::new(1)),
+            writer: Arc::new(Mutex::new(())),
+            busy,
+        };
+        db.migrate_and_check(&conn).await?;
+        Ok(db)
+    }
+
+    /// Migrate eagerly so a bad schema fails at startup rather than on the first request, then
+    /// refuse an encoded database and backfill the folded search columns.
+    async fn migrate_and_check(&self, conn: &Connection) -> Result<()> {
+        migrate::run(conn).await?;
+        Self::refuse_html_encoded(conn).await?;
+        let folded = fold::ensure(&conn.clone()).await?;
+        if folded > 0 {
+            tracing::info!(rows = folded, "backfilled folded search columns");
+        }
+        Ok(())
+    }
+
+    /// Runs `f` with a connection borrowed for the call.
     ///
     /// The closure takes the connection by value rather than by `&mut`. A future that *borrowed* it
-    /// would carry that borrow in its type, and `FnOnce(&mut SqliteConnection) -> Fut` cannot name
-    /// one `Fut` for every borrow lifetime the caller might choose. Owning it keeps the call sites
-    /// plain `async move` blocks; the DAOs still take `&mut SqliteConnection`, so they accept
-    /// `&mut conn` and `&mut *tx` alike.
+    /// would carry that borrow in its type, and `FnOnce(&mut Connection) -> Fut` cannot name one
+    /// `Fut` for every borrow lifetime the caller might choose. Owning it keeps the call sites plain
+    /// `async move` blocks; the DAOs still take `&mut Connection`, so they accept `&conn` and
+    /// `&tx` alike.
     pub async fn with<T, F, Fut>(&self, f: F) -> Result<T>
     where
         T: Send,
         F: FnOnce(Pooled) -> Fut + Send,
         Fut: Future<Output = Result<T>> + Send,
     {
-        let conn = self.pool.acquire().await?;
-        f(conn).await
+        let _permit = tokio::time::timeout(Duration::from_secs(10), self.permits.acquire())
+            .await
+            .map_err(|_| Error::Internal("timed out waiting for a database connection".into()))?
+            .map_err(|_| Error::Internal("database connection pool closed".into()))?;
+        let conn = match &self.mem {
+            Some(conn) => conn.clone(),
+            None => connect(&self.db, self.busy).await?,
+        };
+        // Clones share one session, but turso's drop-rollback fires on the next access of the
+        // handle the transaction borrowed — and that handle dies with the closure. Roll back here
+        // while a handle of the session is still alive, or a failed closure would leave its
+        // transaction open (and its writes visible) for the next borrower.
+        let session = conn.clone();
+        let out = f(conn).await;
+        if !session.is_autocommit().unwrap_or(true) {
+            let _ = session.execute_batch("ROLLBACK").await;
+        }
+        out
     }
 
     /// Like [`Db::with`], but holds the process-wide writer lock for the duration.
@@ -158,14 +172,15 @@ impl Db {
 
     /// The highest schema version applied to this database.
     pub async fn schema_version(&self) -> Result<i64> {
-        self.with(|mut conn| async move { applied_schema_version(&mut conn).await })
+        self.with(|conn| async move { migrate::applied_schema_version(&conn).await })
             .await
     }
 
-    /// Runs `PRAGMA optimize`, as SQLite recommends before closing.
+    /// Checkpoints the WAL before closing, the turso stand-in for `PRAGMA optimize` (which the
+    /// engine does not implement): a quiet file is what a clean shutdown leaves behind.
     pub async fn optimize(&self) -> Result<()> {
-        self.with(|mut conn| async move {
-            sqlx::query("PRAGMA optimize").execute(&mut *conn).await?;
+        self.with(|conn| async move {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);").await;
             Ok(())
         })
         .await
@@ -177,56 +192,36 @@ impl Db {
     /// and says so in `meta`. There is no conversion to attempt — reading an encoded database as
     /// plain text would serve every article double-escaped — so it is a startup failure rather
     /// than a warning.
-    async fn refuse_html_encoded(&self) -> Result<()> {
-        self.with(|mut conn| async move {
-            sqlx::query(
-                "INSERT INTO meta (key, value) VALUES ('text_encoding', ?1)
-                 ON CONFLICT (key) DO NOTHING",
-            )
-            .bind(TEXT_ENCODING)
-            .execute(&mut *conn)
+    async fn refuse_html_encoded(conn: &Connection) -> Result<()> {
+        query::query(
+            "INSERT INTO meta (key, value) VALUES ('text_encoding', ?1)
+             ON CONFLICT (key) DO NOTHING",
+        )
+        .bind(TEXT_ENCODING)
+        .execute(conn)
+        .await?;
+        let found: String = query::query_scalar("SELECT value FROM meta WHERE key = 'text_encoding'")
+            .fetch_one(conn)
             .await?;
-            let found: String =
-                sqlx::query_scalar("SELECT value FROM meta WHERE key = 'text_encoding'")
-                    .fetch_one(&mut *conn)
-                    .await?;
-            if found != TEXT_ENCODING {
-                return Err(Error::WrongTextEncoding {
-                    found,
-                    expected: TEXT_ENCODING.to_owned(),
-                });
-            }
-            Ok(())
-        })
-        .await
+        if found != TEXT_ENCODING {
+            return Err(Error::WrongTextEncoding {
+                found,
+                expected: TEXT_ENCODING.to_owned(),
+            });
+        }
+        Ok(())
     }
-}
-
-/// The highest schema version applied to a database, read from sqlx's own bookkeeping table.
-///
-/// sqlx owns `_sqlx_migrations` and records a checksum per applied file, so there is no second
-/// copy of the version to keep in `meta` — and nothing that could disagree with it.
-pub async fn applied_schema_version(conn: &mut SqliteConnection) -> Result<i64> {
-    Ok(
-        sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
-            .fetch_one(&mut *conn)
-            .await?,
-    )
-}
-
-/// The highest schema version this binary carries.
-pub fn bundled_schema_version() -> i64 {
-    MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0)
 }
 
 /// Shared scaffolding for the crate's database tests.
 ///
-/// Every one of them starts from a migrated `:memory:` database and most of them poke it with raw
-/// SQL to set up a state no DAO writes; keeping that in one place is what stops each test module
-/// growing its own slightly different copy.
+/// Every one of them starts from a migrated `:memory:` database and most of them poke at state no
+/// DAO writes; keeping that in one place is what stops each test module growing its own slightly
+/// different copy.
 #[cfg(test)]
 pub(crate) mod support {
     use super::*;
+    use crate::db::query::Decode;
 
     /// A migrated in-memory database.
     pub(crate) async fn db() -> Db {
@@ -234,36 +229,19 @@ pub(crate) mod support {
     }
 
     /// Runs one statement that returns a single column, and unwraps it.
-    pub(crate) async fn scalar<T>(db: &Db, sql_text: &'static str) -> T
-    where
-        T: for<'r> sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite> + Send + Sync + Unpin,
-    {
-        // The query runs in a named fn taking `&mut SqliteConnection`, the same shape as every DAO
-        // call: sqlx 0.8's `Executor` lifetime cannot be proven general enough for a query built
-        // inside the closure's own async block.
-        async fn fetch<T>(conn: &mut SqliteConnection, sql_text: &'static str) -> Result<T>
-        where
-            T: for<'r> sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite> + Send + Sync + Unpin,
-        {
-            Ok(sqlx::query_scalar(sql_text).fetch_one(&mut *conn).await?)
-        }
-        db.with(|mut conn| async move { fetch(&mut conn, sql_text).await })
-            .await
-            .expect("query")
+    pub(crate) async fn scalar<T: Decode + Send + 'static>(db: &Db, sql_text: &'static str) -> T {
+        db.with(move |conn| async move {
+            query::query_scalar::<T>(sql_text).fetch_one(&conn).await
+        })
+        .await
+        .expect("query")
     }
 
     /// Runs a batch of statements, and panics if any of them fails.
     pub(crate) async fn exec(db: &Db, sql_text: &'static str) {
-        async fn run(conn: &mut SqliteConnection, sql_text: &'static str) -> Result<()> {
-            // Through the trait method, whose boxed future erases the executor lifetime:
-            // `RawSql::execute` is an async fn generic over `Executor<'e>`, and its opaque future
-            // cannot be proven `Send` when the borrow lives inside a generator.
-            sqlx::Executor::execute(&mut *conn, sqlx::raw_sql(sql_text)).await?;
-            Ok(())
-        }
-        db.with(|mut conn| async move { run(&mut conn, sql_text).await })
+        db.with(move |conn| async move { conn.execute_batch(sql_text).await.map_err(Error::from) })
             .await
-            .expect("execute");
+            .expect("batch");
     }
 
     /// A file-backed database in a fresh temporary directory, with the config that opened it.
@@ -273,9 +251,7 @@ pub(crate) mod support {
             pool_size: 2,
             busy_timeout_ms: 5_000,
         };
-        let db = Db::open(&cfg)
-            .await
-            .expect("open creates parent directories");
+        let db = Db::open(&cfg).await.expect("open creates parent directories");
         (cfg, db)
     }
 }
@@ -288,8 +264,12 @@ mod tests {
     #[tokio::test]
     async fn in_memory_opens_and_migrates() {
         let db = db().await;
-        let version: i64 = scalar(&db, "SELECT MAX(version) FROM _sqlx_migrations").await;
-        assert_eq!(version, bundled_schema_version());
+        let version: i64 = scalar(
+            &db,
+            "SELECT MAX(version) FROM _freshrss_migrations",
+        )
+        .await;
+        assert_eq!(version, migrate::bundled_schema_version());
         assert!(version >= 2, "the folded columns migration must be applied");
     }
 
@@ -302,7 +282,7 @@ mod tests {
         )
         .await;
 
-        // A second borrow must see the row; with a pool > 1 on `:memory:` it would not.
+        // A second borrow must see the row; with per-connect `:memory:` it would not.
         let count: i64 = scalar(&db, "SELECT COUNT(*) FROM user").await;
         assert_eq!(count, 1);
     }
@@ -311,21 +291,18 @@ mod tests {
     async fn pragmas_are_applied_per_connection() {
         let db = db().await;
         let (fk, busy): (i64, i64) = db
-            .with(|mut conn| async move {
-                let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-                    .fetch_one(&mut *conn)
+            .with(|conn| async move {
+                let fk: i64 = query::query_scalar("PRAGMA foreign_keys")
+                    .fetch_one(&conn)
                     .await?;
-                let busy: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
-                    .fetch_one(&mut *conn)
+                let busy: i64 = query::query_scalar("PRAGMA busy_timeout")
+                    .fetch_one(&conn)
                     .await?;
                 Ok((fk, busy))
             })
             .await
             .expect("pragma");
-        assert_eq!(
-            fk, 1,
-            "foreign_keys must be ON for the ON DELETE CASCADE schema"
-        );
+        assert_eq!(fk, 1, "foreign_keys must be ON for the ON DELETE CASCADE schema");
         assert_eq!(busy, 5_000);
     }
 
@@ -334,8 +311,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (cfg, db) = file_db(dir.path()).await;
         assert!(cfg.path.exists(), "database file must exist");
-
-        let mode: String = scalar(&db, "PRAGMA journal_mode").await;
+        let mode: String = db
+            .with(|conn| async move {
+                query::query_scalar("PRAGMA journal_mode").fetch_one(&conn).await
+            })
+            .await
+            .expect("journal_mode");
         assert_eq!(mode, "wal");
     }
 
@@ -349,7 +330,7 @@ mod tests {
         let again = Db::open(&cfg).await.expect("reopen");
         assert_eq!(
             again.schema_version().await.expect("version"),
-            bundled_schema_version(),
+            migrate::bundled_schema_version(),
             "a reopened database is already at the version this binary carries"
         );
     }
@@ -358,17 +339,18 @@ mod tests {
     async fn creates_every_table_and_index() {
         let db = db().await;
         let tables: Vec<String> = db
-            .with(|mut conn| async move {
-                Ok(sqlx::query_scalar(
+            .with(|conn| async move {
+                let rows = query::query(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
                 )
-                .fetch_all(&mut *conn)
-                .await?)
+                .fetch_all(&conn)
+                .await?;
+                rows.iter().map(|r| r.try_get_idx::<String>(0)).collect()
             })
             .await
             .expect("tables");
         for expected in [
-            "_sqlx_migrations",
+            "_freshrss_migrations",
             "category",
             "entry",
             "entrytag",
@@ -399,17 +381,10 @@ mod tests {
     async fn refuses_a_database_marked_as_html_encoded() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (cfg, db) = file_db(dir.path()).await;
-        exec(
-            &db,
-            "UPDATE meta SET value='html-entities' WHERE key='text_encoding'",
-        )
-        .await;
+        exec(&db, "UPDATE meta SET value='html-entities' WHERE key='text_encoding'").await;
         drop(db);
 
-        let err = match Db::open(&cfg).await {
-            Ok(_) => panic!("an HTML-encoded database must be refused, not opened"),
-            Err(err) => err,
-        };
+        let err = Db::open(&cfg).await.expect_err("an encoded database must be refused");
         assert!(
             matches!(&err, Error::WrongTextEncoding { found, .. } if found == "html-entities"),
             "unexpected error: {err}"
@@ -433,10 +408,7 @@ mod tests {
             "SELECT (SELECT COUNT(*) FROM category) + (SELECT COUNT(*) FROM feed) + (SELECT COUNT(*) FROM entry)",
         )
         .await;
-        assert_eq!(
-            left, 0,
-            "deleting a user must cascade to categories, feeds and entries"
-        );
+        assert_eq!(left, 0, "deleting a user must cascade to categories, feeds and entries");
     }
 
     #[tokio::test]
@@ -445,14 +417,14 @@ mod tests {
         exec(
             &db,
             "INSERT INTO user (id, username, password_hash, created_at) VALUES (1, 'a', 'x', 0);
-             INSERT INTO category (id, id_user, name) VALUES (1, 1, 'News');
+             INSERT INTO category (id, id_user, name) VALUES (1, 1, 'Uncategorized');
              INSERT INTO feed (id, id_user, url, name, category) VALUES (1, 1, 'u', 'n', 1);
              DELETE FROM category WHERE id = 1;",
         )
         .await;
-        // ON DELETE SET NULL, matching FreshRSS.
-        let cat: Option<i64> = scalar(&db, "SELECT category FROM feed WHERE id = 1").await;
-        assert_eq!(cat, None);
+        let cat: Option<i64> =
+            scalar(&db, "SELECT category FROM feed WHERE id = 1").await;
+        assert_eq!(cat, None, "ON DELETE SET NULL, matching FreshRSS");
     }
 
     #[tokio::test]
@@ -467,15 +439,14 @@ mod tests {
         )
         .await;
         let dup = db
-            .with(|mut conn| async move {
-                Ok(sqlx::query(
+            .with(|conn| async move {
+                query::query(
                     "INSERT INTO entry (id, id_user, guid, title, link, id_feed) VALUES (12, 1, 'same', 't', 'l', 1)",
                 )
-                .execute(&mut *conn)
-                .await)
+                .execute(&conn)
+                .await
             })
-            .await
-            .expect("insert");
+            .await;
         assert!(dup.is_err(), "duplicate (id_feed, guid) must be rejected");
     }
 
@@ -488,27 +459,20 @@ mod tests {
              INSERT INTO category (id_user, name) VALUES (1, 'Uncategorized'), (2, 'Uncategorized');",
         )
         .await;
-        let n: i64 = scalar(
-            &db,
-            "SELECT COUNT(*) FROM category WHERE name='Uncategorized'",
-        )
-        .await;
+        let n: i64 = scalar(&db, "SELECT COUNT(*) FROM category WHERE name='Uncategorized'").await;
         assert_eq!(n, 2);
         let dup = db
-            .with(|mut conn| async move {
-                Ok(
-                    sqlx::query("INSERT INTO category (id_user, name) VALUES (1, 'Uncategorized')")
-                        .execute(&mut *conn)
-                        .await,
-                )
+            .with(|conn| async move {
+                query::query("INSERT INTO category (id_user, name) VALUES (1, 'Uncategorized')")
+                    .execute(&conn)
+                    .await
             })
-            .await
-            .expect("insert");
+            .await;
         assert!(dup.is_err(), "same user, same name must be rejected");
     }
 
     #[tokio::test]
-    async fn with_borrows_a_connection_from_the_pool() {
+    async fn with_borrows_a_connection() {
         let db = db().await;
         let n: i64 = scalar(&db, "SELECT COUNT(*) FROM feed").await;
         assert_eq!(n, 0);
@@ -528,12 +492,11 @@ mod tests {
         for i in 0..20 {
             let db = db.clone();
             handles.push(tokio::spawn(async move {
-                db.with_writer(move |mut conn| async move {
-                    sqlx::query("INSERT INTO category (id_user, name) VALUES (1, ?1)")
+                db.with_writer(move |conn| async move {
+                    query::query("INSERT INTO category (id_user, name) VALUES (1, ?1)")
                         .bind(format!("cat{i}"))
-                        .execute(&mut *conn)
-                        .await?;
-                    Ok(())
+                        .execute(&conn)
+                        .await
                 })
                 .await
             }));
@@ -541,7 +504,6 @@ mod tests {
         for h in handles {
             h.await.expect("join").expect("insert");
         }
-
         let n: i64 = scalar(&db, "SELECT COUNT(*) FROM category").await;
         assert_eq!(n, 20, "no write may be lost");
     }
@@ -556,29 +518,25 @@ mod tests {
         .await;
 
         let out: Result<()> = db
-            .with(|mut conn| async move {
-                use sqlx::Connection as _;
-                let mut tx = conn.begin().await?;
-                sqlx::query("INSERT INTO category (id_user, name) VALUES (1, 'kept')")
-                    .execute(&mut *tx)
+            .with(|conn| async move {
+                let tx = crate::db::query::begin(&conn).await?;
+                query::query("INSERT INTO category (id_user, name) VALUES (1, 'kept')")
+                    .execute(&tx)
                     .await?;
                 Err(Error::Internal("boom".into()))
             })
             .await;
         assert!(out.is_err());
-
         let n: i64 = scalar(&db, "SELECT COUNT(*) FROM category").await;
-        assert_eq!(n, 0, "the failed transaction must not have committed");
+        assert_eq!(n, 0, "a failed transaction must not commit");
     }
 
     #[tokio::test]
-    async fn every_pooled_connection_sees_the_same_schema() {
-        // The pool hands out several connections; a migration or pragma applied to only the first
-        // would show up as a missing table on the second request.
+    async fn every_borrow_sees_the_same_schema() {
         let db = db().await;
         exec(&db, "INSERT INTO meta (key, value) VALUES ('probe', '1')").await;
         for _ in 0..4 {
-            let v: String = scalar(&db, "SELECT value FROM meta WHERE key = 'probe'").await;
+            let v: String = scalar(&db, "SELECT value FROM meta WHERE key='probe'").await;
             assert_eq!(v, "1");
         }
     }

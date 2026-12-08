@@ -123,8 +123,8 @@ pub async fn create(db: &Db, spec: &NewSubscription) -> Result<Feed> {
     // to be one indivisible step, and there is no unique index on `feed(id_user, url)` to fall back
     // on. Without it, two adds of the same address racing from two browser tabs both pass the check
     // and both insert.
-    db.with_writer(move |mut conn| async move {
-        if feed_dao::find_by_url(&mut conn, spec.id_user, &spec.url)
+    db.with_writer(move |conn| async move {
+        if feed_dao::find_by_url(&conn, spec.id_user, &spec.url)
             .await?
             .is_some()
         {
@@ -137,12 +137,12 @@ pub async fn create(db: &Db, spec: &NewSubscription) -> Result<Feed> {
         // someone else's — or fail the foreign key, which is the same leak with a worse message.
         let category = match spec.category {
             Some(id) => {
-                let _ = cat_dao::find_by_id(&mut conn, id, spec.id_user)
+                let _ = cat_dao::find_by_id(&conn, id, spec.id_user)
                     .await?
                     .ok_or_else(|| Error::NotFound(format!("folder {id}")))?;
                 Some(id)
             }
-            None => user_dao::default_category_id(&mut conn, spec.id_user).await?,
+            None => user_dao::default_category_id(&conn, spec.id_user).await?,
         };
 
         let feed = Feed {
@@ -156,8 +156,8 @@ pub async fn create(db: &Db, spec: &NewSubscription) -> Result<Feed> {
                 spec.name.clone().unwrap_or_default(),
             )
         };
-        let id = feed_dao::insert(&mut conn, &feed).await?;
-        feed_dao::find_by_id(&mut conn, id, spec.id_user)
+        let id = feed_dao::insert(&conn, &feed).await?;
+        feed_dao::find_by_id(&conn, id, spec.id_user)
             .await?
             .ok_or_else(|| Error::Internal("the feed vanished after insert".into()))
     })
@@ -208,7 +208,7 @@ pub async fn add(
     // caller is about to render the sidebar.
     let (id, id_user) = (feed.id, feed.id_user);
     let feed = db
-        .with(move |mut conn| async move { feed_dao::find_by_id(&mut conn, id, id_user).await })
+        .with(move |conn| async move { feed_dao::find_by_id(&conn, id, id_user).await })
         .await?
         .ok_or_else(|| Error::Internal("the feed vanished after its first refresh".into()))?;
     Ok(Added { feed, outcome })
@@ -218,13 +218,14 @@ pub async fn add(
 /// store before failing.
 async fn discard(db: &Db, feed: &Feed) -> Result<()> {
     let (id, id_user) = (feed.id, feed.id_user);
-    db.with_writer(move |mut conn| async move { feed_dao::delete(&mut conn, id, id_user).await })
+    db.with_writer(move |conn| async move { feed_dao::delete(&conn, id, id_user).await })
         .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::query_scalar;
     use freshrss_feed::http::reqwest::FixtureError;
     use freshrss_feed::http::{FixtureFetcher, FixtureResponse};
 
@@ -252,9 +253,9 @@ mod tests {
     }
 
     async fn user(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -269,20 +270,20 @@ mod tests {
     }
 
     async fn feed_count(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
-            Ok(sqlx::query_scalar("SELECT COUNT(*) FROM feed")
-                .fetch_one(&mut *conn)
-                .await?)
+        db.with(|conn| async move {
+            query_scalar("SELECT COUNT(*) FROM feed")
+                .fetch_one(&conn)
+                .await
         })
         .await
         .expect("counted")
     }
 
     async fn entry_count(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
-            Ok(sqlx::query_scalar("SELECT COUNT(*) FROM entry")
-                .fetch_one(&mut *conn)
-                .await?)
+        db.with(|conn| async move {
+            query_scalar("SELECT COUNT(*) FROM entry")
+                .fetch_one(&conn)
+                .await
         })
         .await
         .expect("counted")
@@ -342,8 +343,8 @@ mod tests {
             "an empty name is left for the feed to fill in"
         );
         let default =
-            db.with(move |mut conn| async move {
-                user_dao::default_category_id(&mut conn, id_user).await
+            db.with(move |conn| async move {
+                user_dao::default_category_id(&conn, id_user).await
             })
             .await
             .expect("read");
@@ -370,9 +371,9 @@ mod tests {
         let db = db().await;
         let alice = user(&db).await;
         let bob = db
-            .with(|mut conn| async move {
+            .with(|conn| async move {
                 user_dao::insert(
-                    &mut conn,
+                    &conn,
                     &user_dao::NewUser {
                         username: "bob",
                         email: None,
@@ -399,9 +400,9 @@ mod tests {
         let db = db().await;
         let alice = user(&db).await;
         let bob = db
-            .with(|mut conn| async move {
+            .with(|conn| async move {
                 user_dao::insert(
-                    &mut conn,
+                    &conn,
                     &user_dao::NewUser {
                         username: "bob",
                         email: None,
@@ -415,7 +416,7 @@ mod tests {
             .expect("created");
         let bobs_folder = db
             .with(
-                move |mut conn| async move { user_dao::default_category_id(&mut conn, bob).await },
+                move |conn| async move { user_dao::default_category_id(&conn, bob).await },
             )
             .await
             .expect("read")
@@ -599,19 +600,19 @@ mod tests {
         // `entrytmp` without committing would leave the same article count in the database and an
         // empty list in the UI.
         let titles: Vec<String> = db
-            .with(|mut conn| async move {
-                Ok(sqlx::query_scalar("SELECT title FROM entry ORDER BY id")
-                    .fetch_all(&mut *conn)
-                    .await?)
+            .with(|conn| async move {
+                query_scalar("SELECT title FROM entry ORDER BY id")
+                    .fetch_all(&conn)
+                    .await
             })
             .await
             .expect("read");
         assert_eq!(titles, vec!["One".to_owned(), "Two".to_owned()]);
         let staged: i64 = db
-            .with(|mut conn| async move {
-                Ok(sqlx::query_scalar("SELECT COUNT(*) FROM entrytmp")
-                    .fetch_one(&mut *conn)
-                    .await?)
+            .with(|conn| async move {
+                query_scalar("SELECT COUNT(*) FROM entrytmp")
+                    .fetch_one(&conn)
+                    .await
             })
             .await
             .expect("counted");

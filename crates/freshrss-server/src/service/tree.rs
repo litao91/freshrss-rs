@@ -5,7 +5,7 @@
 //! would be an N+1 — and that N+1 is precisely why FreshRSS keeps `cache_nbEntries` and
 //! `cache_nbUnreads` columns on `feed` in the first place.
 
-use sqlx::SqliteConnection;
+use turso::Connection;
 
 use crate::api::dto::{
     CategoryDto, CountsDto, LabelCountDto, ProblemCountDto, ScopeCounts, TreeDto,
@@ -16,7 +16,7 @@ use crate::domain::priority::Priority;
 use crate::error::Result;
 
 /// Assembles the whole sidebar for one user.
-pub async fn build(conn: &mut SqliteConnection, id_user: i64) -> Result<TreeDto> {
+pub async fn build(conn: &Connection, id_user: i64) -> Result<TreeDto> {
     let categories = cat_dao::list(conn, id_user).await?;
     let feeds = feed_dao::list(conn, id_user).await?;
 
@@ -66,7 +66,7 @@ pub async fn build(conn: &mut SqliteConnection, id_user: i64) -> Result<TreeDto>
 /// different numbers for the same database state — a divergence there shows up as a badge that
 /// disagrees with the list, which is the most confusing bug a reader can have.
 async fn counts_from(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     categories: &[CategoryDto],
     orphans: &[crate::api::dto::FeedDto],
@@ -125,7 +125,7 @@ async fn counts_from(
 }
 
 /// The counts on their own, for `GET /api/v1/counts`.
-pub async fn counts(conn: &mut SqliteConnection, id_user: i64) -> Result<CountsDto> {
+pub async fn counts(conn: &Connection, id_user: i64) -> Result<CountsDto> {
     let categories = cat_dao::list(conn, id_user).await?;
     let feeds = feed_dao::list(conn, id_user).await?;
 
@@ -158,7 +158,7 @@ pub async fn counts(conn: &mut SqliteConnection, id_user: i64) -> Result<CountsD
 /// one query and cannot drift, which is preferable to incrementally adjusting counters in every
 /// write path — an adjustment that misses a path silently poisons the sidebar until the next
 /// refresh.
-pub async fn refresh_counters(conn: &mut SqliteConnection, feed_ids: &[i64]) -> Result<()> {
+pub async fn refresh_counters(conn: &Connection, feed_ids: &[i64]) -> Result<()> {
     if feed_ids.is_empty() {
         return Ok(());
     }
@@ -168,6 +168,7 @@ pub async fn refresh_counters(conn: &mut SqliteConnection, feed_ids: &[i64]) -> 
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::query_scalar;
     use super::*;
     use crate::db::dao::user as user_dao;
     use crate::db::support::{db, exec, scalar};
@@ -178,9 +179,9 @@ mod tests {
 
     async fn user(db: &Db, name: &str) -> i64 {
         let name = name.to_owned();
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: &name,
                     email: None,
@@ -196,10 +197,10 @@ mod tests {
 
     async fn folder(db: &Db, id_user: i64, name: &str) -> i64 {
         let name = name.to_owned();
-        db.with(|mut conn| async move {
-            let position = cat_dao::next_position(&mut conn, id_user).await?;
+        db.with(|conn| async move {
+            let position = cat_dao::next_position(&conn, id_user).await?;
             cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user,
                     name: &name,
@@ -222,9 +223,9 @@ mod tests {
         priority: Priority,
     ) -> i64 {
         let url = url.to_owned();
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             feed_dao::insert(
-                &mut conn,
+                &conn,
                 &Feed {
                     category,
                     priority,
@@ -238,7 +239,7 @@ mod tests {
     }
 
     async fn add_entries(db: &Db, id_user: i64, id_feed: i64, n: usize, read: usize) {
-        db.with_writer(move |mut conn| async move {
+        db.with_writer(move |conn| async move {
             for i in 0..n {
                 let mut entry = Entry::new(id_user, id_feed, format!("g{i}"));
                 entry.id = EntryId::now();
@@ -247,22 +248,22 @@ mod tests {
                 entry.date = 1_700_000_000 + i as i64;
                 entry.last_seen = entry.date;
                 entry.is_read = i < read;
-                entry_dao::stage(&mut conn, &entry).await?;
+                entry_dao::stage(&conn, &entry).await?;
             }
-            entry_dao::commit_staged(&mut conn, id_user).await?;
+            entry_dao::commit_staged(&conn, id_user).await?;
             Ok(())
         })
         .await
         .expect("stage");
-        db.with(move |mut conn| async move {
-            feed_dao::update_cached_values(&mut conn, &[id_feed]).await
+        db.with(move |conn| async move {
+            feed_dao::update_cached_values(&conn, &[id_feed]).await
         })
         .await
         .expect("counters");
     }
 
     async fn tree(db: &Db, id_user: i64) -> TreeDto {
-        db.with(move |mut conn| async move { build(&mut conn, id_user).await })
+        db.with(move |conn| async move { build(&conn, id_user).await })
             .await
             .expect("tree")
     }
@@ -385,7 +386,7 @@ mod tests {
 
         // Deleting the folder leaves the feed with category = NULL (ON DELETE SET NULL).
         store
-            .with(move |mut conn| async move { cat_dao::delete(&mut conn, news, id).await })
+            .with(move |conn| async move { cat_dao::delete(&conn, news, id).await })
             .await
             .expect("delete folder");
 
@@ -417,19 +418,19 @@ mod tests {
         add_entries(&store, id, f, 5, 0).await;
 
         let ids: Vec<EntryId> = store
-            .with(move |mut conn| async move {
+            .with(move |conn| async move {
                 let rows: Vec<i64> =
-                    sqlx::query_scalar("SELECT id FROM entry WHERE id_user = ?1 LIMIT 2")
+                    query_scalar("SELECT id FROM entry WHERE id_user = ?1 LIMIT 2")
                         .bind(id)
-                        .fetch_all(&mut *conn)
+                        .fetch_all(&conn)
                         .await?;
                 Ok(rows.into_iter().map(EntryId::from_micros).collect())
             })
             .await
             .expect("ids");
         store
-            .with(move |mut conn| async move {
-                entry_dao::mark_favorite(&mut conn, id, &ids, true).await
+            .with(move |conn| async move {
+                entry_dao::mark_favorite(&conn, id, &ids, true).await
             })
             .await
             .expect("star");
@@ -457,14 +458,14 @@ mod tests {
         add_entries(&store, id, f, 3, 1).await;
 
         store
-            .with(move |mut conn| async move {
-                let todo = tag_dao::find_or_create(&mut conn, id, "todo").await?;
+            .with(move |conn| async move {
+                let todo = tag_dao::find_or_create(&conn, id, "todo").await?;
                 let ids: Vec<i64> =
-                    sqlx::query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
+                    query_scalar("SELECT id FROM entry WHERE id_user = ?1 ORDER BY id")
                         .bind(id)
-                        .fetch_all(&mut *conn)
+                        .fetch_all(&conn)
                         .await?;
-                tag_dao::tag_entries(&mut conn, todo, &ids[..2]).await
+                tag_dao::tag_entries(&conn, todo, &ids[..2]).await
             })
             .await
             .expect("label");
@@ -500,8 +501,8 @@ mod tests {
         )
         .await;
         store
-            .with(move |mut conn| async move {
-                feed_dao::update_last_error(&mut conn, failing, 1_700_000_000).await
+            .with(move |conn| async move {
+                feed_dao::update_last_error(&conn, failing, 1_700_000_000).await
             })
             .await
             .expect("fail");
@@ -563,14 +564,14 @@ mod tests {
         .await;
 
         store
-            .with(move |mut conn| async move { refresh_counters(&mut conn, &[f1]).await })
+            .with(move |conn| async move { refresh_counters(&conn, &[f1]).await })
             .await
             .expect("refresh");
 
         store
-            .with(move |mut conn| async move {
-                let a = feed_dao::find_by_id(&mut conn, f1, id).await?.expect("f1");
-                let b = feed_dao::find_by_id(&mut conn, f2, id).await?.expect("f2");
+            .with(move |conn| async move {
+                let a = feed_dao::find_by_id(&conn, f1, id).await?.expect("f1");
+                let b = feed_dao::find_by_id(&conn, f2, id).await?.expect("f2");
                 assert_eq!(a.cache_nb_entries, 3, "recomputed");
                 assert_eq!(b.cache_nb_entries, 999, "left alone, as asked");
                 Ok(())
@@ -583,7 +584,7 @@ mod tests {
     async fn refresh_counters_with_no_feeds_is_a_noop() {
         let store = db().await;
         store
-            .with(|mut conn| async move { refresh_counters(&mut conn, &[]).await })
+            .with(|conn| async move { refresh_counters(&conn, &[]).await })
             .await
             .expect("noop");
         // Nothing was written, so the schema is still the only thing in there.

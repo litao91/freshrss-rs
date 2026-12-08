@@ -115,14 +115,14 @@ pub async fn run_until(
 ) -> Result<Report> {
     let feeds = match scope {
         Scope::Due => {
-            db.with(|mut conn| async move {
-                feed_dao::list_due(&mut conn, now, settings.max_feeds).await
+            db.with(|conn| async move {
+                feed_dao::list_due(&conn, now, settings.max_feeds).await
             })
             .await?
         }
         Scope::User(id_user) => {
-            db.with(move |mut conn| async move {
-                feed_dao::list_due_for_user(&mut conn, id_user, now, settings.max_feeds).await
+            db.with(move |conn| async move {
+                feed_dao::list_due_for_user(&conn, id_user, now, settings.max_feeds).await
             })
             .await?
         }
@@ -178,6 +178,7 @@ pub async fn run_until(
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::query_scalar;
     use freshrss_feed::http::reqwest::FixtureError;
     use freshrss_feed::http::{FixtureFetcher, FixtureResponse};
 
@@ -215,12 +216,12 @@ mod tests {
 
     /// `count` users, each with one feed that is due now.
     async fn seed(db: &Db, count: usize) -> Vec<Feed> {
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             let mut feeds = Vec::new();
             for n in 0..count {
                 let username = format!("user{n}");
                 let id_user = user_dao::insert(
-                    &mut conn,
+                    &conn,
                     &user_dao::NewUser {
                         username: &username,
                         email: None,
@@ -234,8 +235,8 @@ mod tests {
                     format!("https://u{n}.example/feed.xml"),
                     format!("Feed {n}"),
                 );
-                feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
-                feed.id = feed_dao::insert(&mut conn, &feed).await?;
+                feed.category = user_dao::default_category_id(&conn, id_user).await?;
+                feed.id = feed_dao::insert(&conn, &feed).await?;
                 feeds.push(feed);
             }
             Ok(feeds)
@@ -277,10 +278,10 @@ mod tests {
         assert!(report.errors.is_empty(), "{:?}", report.errors);
 
         let total: i64 = db
-            .with(|mut conn| async move {
-                Ok(sqlx::query_scalar("SELECT COUNT(*) FROM entry")
-                    .fetch_one(&mut *conn)
-                    .await?)
+            .with(|conn| async move {
+                query_scalar("SELECT COUNT(*) FROM entry")
+                    .fetch_one(&conn)
+                    .await
             })
             .await
             .expect("counted");
@@ -384,13 +385,11 @@ mod tests {
         assert_eq!(report.new_entries, 3);
 
         let other: i64 = db
-            .with(move |mut conn| async move {
-                Ok(
-                    sqlx::query_scalar("SELECT COUNT(*) FROM entry WHERE id_user = ?1")
+            .with(move |conn| async move {
+                query_scalar("SELECT COUNT(*) FROM entry WHERE id_user = ?1")
                         .bind(feeds[1].id_user)
-                        .fetch_one(&mut *conn)
-                        .await?,
-                )
+                        .fetch_one(&conn)
+                        .await
             })
             .await
             .expect("counted");
@@ -402,8 +401,8 @@ mod tests {
         let db = db().await;
         let feeds = seed(&db, 1).await;
         let (feed_id, id_user) = (feeds[0].id, feeds[0].id_user);
-        db.with(move |mut conn| async move {
-            feed_dao::update_ttl(&mut conn, feed_id, id_user, Ttl::new(900, true))
+        db.with(move |conn| async move {
+            feed_dao::update_ttl(&conn, feed_id, id_user, Ttl::new(900, true))
                 .await
                 .map(|_| ())
         })
@@ -425,8 +424,8 @@ mod tests {
 
         // …but it can still be refreshed by name, which is how a user unmutes-and-retries.
         let muted =
-            db.with(move |mut conn| async move {
-                feed_dao::find_by_id(&mut conn, feed_id, id_user).await
+            db.with(move |conn| async move {
+                feed_dao::find_by_id(&conn, feed_id, id_user).await
             })
             .await
             .expect("read")
@@ -524,8 +523,8 @@ mod tests {
 
         // And a second one, immediately, finds nothing new but still advances lastSeen.
         let after =
-            db.with(move |mut conn| async move {
-                feed_dao::find_by_id(&mut conn, feed_id, id_user).await
+            db.with(move |conn| async move {
+                feed_dao::find_by_id(&conn, feed_id, id_user).await
             })
             .await
             .expect("read")
@@ -541,8 +540,8 @@ mod tests {
         .expect("ran");
         assert_eq!(again.new_entries, 0);
         let seen: i64 = db
-            .with(move |mut conn| async move {
-                let entry = entry_dao::find_by_guid(&mut conn, feed_id, "u0-0")
+            .with(move |conn| async move {
+                let entry = entry_dao::find_by_guid(&conn, feed_id, "u0-0")
                     .await?
                     .expect("an article");
                 Ok(entry.last_seen)

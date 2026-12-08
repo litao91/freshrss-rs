@@ -71,8 +71,8 @@ pub async fn opml(
     // folder the user does not own is a whole-import mistake, not a per-line one.
     if let Some(id) = force_category {
         let owned = db
-            .with(move |mut conn| async move {
-                Ok(cat_dao::find_by_id(&mut conn, id, id_user).await?.is_some())
+            .with(move |conn| async move {
+                Ok(cat_dao::find_by_id(&conn, id, id_user).await?.is_some())
             })
             .await?;
         if !owned {
@@ -83,8 +83,8 @@ pub async fn opml(
     // Existing folders by name, so a document that names a folder twice (or re-imports one) resolves
     // to the same row instead of tripping the `UNIQUE(id_user, name)` constraint.
     let mut by_name: HashMap<String, i64> = db
-        .with(move |mut conn| async move {
-            Ok(cat_dao::list(&mut conn, id_user)
+        .with(move |conn| async move {
+            Ok(cat_dao::list(&conn, id_user)
                 .await?
                 .into_iter()
                 .map(|category| (category.name, category.id))
@@ -114,8 +114,8 @@ pub async fn opml(
 
         let duplicate = {
             let url = url.clone();
-            db.with(move |mut conn| async move {
-                Ok(feed_dao::find_by_url(&mut conn, id_user, &url)
+            db.with(move |conn| async move {
+                Ok(feed_dao::find_by_url(&conn, id_user, &url)
                     .await?
                     .is_some())
             })
@@ -256,13 +256,13 @@ async fn resolve_folder(
 /// Creates a folder, or returns the existing one if a concurrent import got there first.
 async fn create_folder(db: &Db, id_user: i64, name: &str) -> Result<i64> {
     let name = name.to_owned();
-    db.with(move |mut conn| async move {
-        if let Some(existing) = cat_dao::find_by_name(&mut conn, id_user, &name).await? {
+    db.with(move |conn| async move {
+        if let Some(existing) = cat_dao::find_by_name(&conn, id_user, &name).await? {
             return Ok(existing.id);
         }
-        let position = cat_dao::next_position(&mut conn, id_user).await?;
+        let position = cat_dao::next_position(&conn, id_user).await?;
         cat_dao::insert(
-            &mut conn,
+            &conn,
             &cat_dao::NewCategory {
                 id_user,
                 name: &name,
@@ -341,13 +341,13 @@ async fn apply_outline_settings(db: &Db, feed: &Feed, outline: &Outline) -> Resu
     }
 
     let (id, id_user) = (feed.id, feed.id_user);
-    db.with_writer(move |mut conn| async move {
+    db.with_writer(move |conn| async move {
         if changed {
-            feed_dao::update_attributes(&mut conn, id, id_user, &attributes).await?;
+            feed_dao::update_attributes(&conn, id, id_user, &attributes).await?;
         }
         if scraping {
             feed_dao::update_scraping(
-                &mut conn,
+                &conn,
                 id,
                 id_user,
                 path_entries.as_deref(),
@@ -357,7 +357,7 @@ async fn apply_outline_settings(db: &Db, feed: &Feed, outline: &Outline) -> Resu
         }
         if identity {
             feed_dao::update_website_description(
-                &mut conn,
+                &conn,
                 id,
                 id_user,
                 website.as_deref().unwrap_or_default(),
@@ -390,9 +390,9 @@ mod tests {
 
     async fn user(db: &Db, name: &str) -> i64 {
         let name = name.to_owned();
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: &name,
                     email: None,
@@ -450,15 +450,15 @@ mod tests {
         // The folder was created and the feed filed under it.
         let news =
             store
-                .with(move |mut conn| async move {
-                    cat_dao::find_by_name(&mut conn, id_user, "News").await
+                .with(move |conn| async move {
+                    cat_dao::find_by_name(&conn, id_user, "News").await
                 })
                 .await
                 .expect("query")
                 .expect("News folder exists");
         let in_news = store
-            .with(move |mut conn| async move {
-                feed_dao::list_by_category(&mut conn, id_user, news.id).await
+            .with(move |conn| async move {
+                feed_dao::list_by_category(&conn, id_user, news.id).await
             })
             .await
             .expect("query");
@@ -476,8 +476,8 @@ mod tests {
             .expect("imported");
 
         let feed = store
-            .with(move |mut conn| async move {
-                feed_dao::find_by_url(&mut conn, id_user, "https://s.example/page").await
+            .with(move |conn| async move {
+                feed_dao::find_by_url(&conn, id_user, "https://s.example/page").await
             })
             .await
             .expect("query")
@@ -553,10 +553,10 @@ mod tests {
         let store = db().await;
         let id_user = user(&store, "alice").await;
         let target = store
-            .with(move |mut conn| async move {
-                let position = cat_dao::next_position(&mut conn, id_user).await?;
+            .with(move |conn| async move {
+                let position = cat_dao::next_position(&conn, id_user).await?;
                 cat_dao::insert(
-                    &mut conn,
+                    &conn,
                     &cat_dao::NewCategory {
                         id_user,
                         name: "Inbox",
@@ -580,8 +580,8 @@ mod tests {
             "no folder was created from the document"
         );
         let in_target = store
-            .with(move |mut conn| async move {
-                feed_dao::list_by_category(&mut conn, id_user, target).await
+            .with(move |conn| async move {
+                feed_dao::list_by_category(&conn, id_user, target).await
             })
             .await
             .expect("query");
@@ -599,7 +599,7 @@ mod tests {
         let bob = user(&store, "bob").await;
         let bobs_folder = store
             .with(
-                move |mut conn| async move { user_dao::default_category_id(&mut conn, bob).await },
+                move |conn| async move { user_dao::default_category_id(&conn, bob).await },
             )
             .await
             .expect("query")
@@ -665,10 +665,10 @@ mod tests {
         // Build a configured feed under a folder for the source user, straight through the DAO so the
         // attributes are exactly what the exporter is meant to carry.
         let folder = store
-            .with(move |mut conn| async move {
-                let position = cat_dao::next_position(&mut conn, source).await?;
+            .with(move |conn| async move {
+                let position = cat_dao::next_position(&conn, source).await?;
                 cat_dao::insert(
-                    &mut conn,
+                    &conn,
                     &cat_dao::NewCategory {
                         id_user: source,
                         name: "Tech",
@@ -692,7 +692,7 @@ mod tests {
         xpath.insert("itemTitle".into(), ".//h2".into());
         feed.attributes.set(keys::XPATH, xpath);
         store
-            .with(move |mut conn| async move { feed_dao::insert(&mut conn, &feed).await })
+            .with(move |conn| async move { feed_dao::insert(&conn, &feed).await })
             .await
             .expect("feed");
 

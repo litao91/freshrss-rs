@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Connection as _, QueryBuilder, Row as _, Sqlite, SqliteConnection};
+use crate::db::query::{QueryBuilder, Row, query, query_as, query_scalar};
+use turso::Connection;
 
 use crate::db::dao::row_attributes;
 use crate::db::dao::{chunks, push_in_list, MAX_BIND_PARAMS};
@@ -20,7 +20,7 @@ pub const COLUMNS: &str = "id, id_user, name, attributes, name_folded";
 /// The same list qualified with the `t.` alias, for joins.
 const COLUMNS_ALIASED: &str = "t.id, t.id_user, t.name, t.attributes, t.name_folded";
 
-fn tag_of(row: &SqliteRow) -> std::result::Result<Tag, sqlx::Error> {
+fn tag_of(row: &Row) -> Result<Tag> {
     Ok(Tag {
         id: row.try_get("id")?,
         id_user: row.try_get("id_user")?,
@@ -30,18 +30,18 @@ fn tag_of(row: &SqliteRow) -> std::result::Result<Tag, sqlx::Error> {
 }
 
 /// One row of the `entrytag` join: the article a label is on, and the label.
-fn entry_label_of(row: SqliteRow) -> std::result::Result<(i64, Tag), sqlx::Error> {
-    Ok((row.try_get("id_entry")?, tag_of(&row)?))
+fn entry_label_of(row: &Row) -> Result<(i64, Tag)> {
+    Ok((row.try_get("id_entry")?, tag_of(row)?))
 }
 
-pub async fn insert(conn: &mut SqliteConnection, id_user: i64, name: &str) -> Result<i64> {
-    let id = sqlx::query("INSERT INTO tag (id_user, name, name_folded) VALUES (?1, ?2, ?3)")
+pub async fn insert(conn: &Connection, id_user: i64, name: &str) -> Result<i64> {
+    query("INSERT INTO tag (id_user, name, name_folded) VALUES (?1, ?2, ?3)")
         .bind(id_user)
         .bind(name)
         .bind(freshrss_search::fold(name))
-        .execute(&mut *conn)
-        .await?
-        .last_insert_rowid();
+        .execute(conn)
+        .await?;
+    let id = conn.last_insert_rowid();
     Ok(id)
 }
 
@@ -50,80 +50,78 @@ pub async fn insert(conn: &mut SqliteConnection, id_user: i64, name: &str) -> Re
 /// The `INSERT … ON CONFLICT DO NOTHING` then re-select shape avoids a read-then-write race: two
 /// concurrent requests labelling an article "todo" must not both insert, and `UNIQUE(id_user,name)`
 /// alone would turn the loser into an error the user sees.
-pub async fn find_or_create(conn: &mut SqliteConnection, id_user: i64, name: &str) -> Result<i64> {
-    sqlx::query(
+pub async fn find_or_create(conn: &Connection, id_user: i64, name: &str) -> Result<i64> {
+    query(
         "INSERT INTO tag (id_user, name, name_folded) VALUES (?1, ?2, ?3)
          ON CONFLICT (id_user, name) DO NOTHING",
     )
     .bind(id_user)
     .bind(name)
     .bind(freshrss_search::fold(name))
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
-    Ok(
-        sqlx::query_scalar("SELECT id FROM tag WHERE id_user = ?1 AND name = ?2")
+    query_scalar("SELECT id FROM tag WHERE id_user = ?1 AND name = ?2")
             .bind(id_user)
             .bind(name)
-            .fetch_one(&mut *conn)
-            .await?,
-    )
+            .fetch_one(conn)
+            .await
 }
 
-pub async fn find_by_id(conn: &mut SqliteConnection, id: i64, id_user: i64) -> Result<Option<Tag>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+pub async fn find_by_id(conn: &Connection, id: i64, id_user: i64) -> Result<Option<Tag>> {
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM tag WHERE id = ")
         .push_bind(id)
         .push(" AND id_user = ")
         .push_bind(id_user);
-    Ok(builder
+    builder
         .build()
-        .try_map(|row: SqliteRow| tag_of(&row))
-        .fetch_optional(&mut *conn)
-        .await?)
+        .try_map(|row: &Row| tag_of(row))
+        .fetch_optional(conn)
+        .await
 }
 
 pub async fn find_by_name(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     name: &str,
 ) -> Result<Option<Tag>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM tag WHERE id_user = ")
         .push_bind(id_user)
         .push(" AND name = ")
         .push_bind(name);
-    Ok(builder
+    builder
         .build()
-        .try_map(|row: SqliteRow| tag_of(&row))
-        .fetch_optional(&mut *conn)
-        .await?)
+        .try_map(|row: &Row| tag_of(row))
+        .fetch_optional(conn)
+        .await
 }
 
-pub async fn list(conn: &mut SqliteConnection, id_user: i64) -> Result<Vec<Tag>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+pub async fn list(conn: &Connection, id_user: i64) -> Result<Vec<Tag>> {
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM tag WHERE id_user = ")
         .push_bind(id_user)
         .push(" ORDER BY name COLLATE NOCASE");
-    Ok(builder
+    builder
         .build()
-        .try_map(|row: SqliteRow| tag_of(&row))
-        .fetch_all(&mut *conn)
-        .await?)
+        .try_map(|row: &Row| tag_of(row))
+        .fetch_all(conn)
+        .await
 }
 
 /// Labels together with how many articles each is on, for the sidebar. One query rather than a
 /// count per label.
 pub async fn list_with_counts(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
 ) -> Result<Vec<(Tag, i64, i64)>> {
-    Ok(sqlx::query(
+    query(
         "SELECT t.id, t.id_user, t.name, t.attributes,
                 COUNT(et.id_entry) AS total,
                 COALESCE(SUM(CASE WHEN e.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread
@@ -136,60 +134,60 @@ pub async fn list_with_counts(
     )
     .bind(id_user)
     .try_map(
-        |row: SqliteRow| -> std::result::Result<(Tag, i64, i64), sqlx::Error> {
-            Ok((tag_of(&row)?, row.try_get("total")?, row.try_get("unread")?))
+        |row: &Row| -> Result<(Tag, i64, i64)> {
+            Ok((tag_of(row)?, row.try_get("total")?, row.try_get("unread")?))
         },
     )
-    .fetch_all(&mut *conn)
-    .await?)
+    .fetch_all(conn)
+    .await
 }
 
 pub async fn rename(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id: i64,
     id_user: i64,
     name: &str,
 ) -> Result<bool> {
     Ok(
-        sqlx::query("UPDATE tag SET name = ?3, name_folded = ?4 WHERE id = ?1 AND id_user = ?2")
+        query("UPDATE tag SET name = ?3, name_folded = ?4 WHERE id = ?1 AND id_user = ?2")
             .bind(id)
             .bind(id_user)
             .bind(name)
             .bind(freshrss_search::fold(name))
-            .execute(&mut *conn)
+            .execute(conn)
             .await?
-            .rows_affected()
+            
             > 0,
     )
 }
 
 pub async fn update_attributes(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id: i64,
     id_user: i64,
     attributes: &Attributes,
 ) -> Result<bool> {
     Ok(
-        sqlx::query("UPDATE tag SET attributes = ?3 WHERE id = ?1 AND id_user = ?2")
+        query("UPDATE tag SET attributes = ?3 WHERE id = ?1 AND id_user = ?2")
             .bind(id)
             .bind(id_user)
             .bind(attributes.to_db())
-            .execute(&mut *conn)
+            .execute(conn)
             .await?
-            .rows_affected()
+            
             > 0,
     )
 }
 
 /// Deletes a label and, via `ON DELETE CASCADE`, its `entrytag` links. Articles are untouched.
-pub async fn delete(conn: &mut SqliteConnection, id: i64, id_user: i64) -> Result<bool> {
+pub async fn delete(conn: &Connection, id: i64, id_user: i64) -> Result<bool> {
     Ok(
-        sqlx::query("DELETE FROM tag WHERE id = ?1 AND id_user = ?2")
+        query("DELETE FROM tag WHERE id = ?1 AND id_user = ?2")
             .bind(id)
             .bind(id_user)
-            .execute(&mut *conn)
+            .execute(conn)
             .await?
-            .rows_affected()
+            
             > 0,
     )
 }
@@ -198,22 +196,22 @@ pub async fn delete(conn: &mut SqliteConnection, id: i64, id_user: i64) -> Resul
 
 /// Attaches or detaches a label, matching `FreshRSS_TagDAO::tagEntry`.
 pub async fn tag_entry(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_tag: i64,
     id_entry: i64,
     tagged: bool,
 ) -> Result<()> {
     if tagged {
-        sqlx::query("INSERT OR IGNORE INTO entrytag (id_tag, id_entry) VALUES (?1, ?2)")
+        query("INSERT OR IGNORE INTO entrytag (id_tag, id_entry) VALUES (?1, ?2)")
             .bind(id_tag)
             .bind(id_entry)
-            .execute(&mut *conn)
+            .execute(conn)
             .await?;
     } else {
-        sqlx::query("DELETE FROM entrytag WHERE id_tag = ?1 AND id_entry = ?2")
+        query("DELETE FROM entrytag WHERE id_tag = ?1 AND id_entry = ?2")
             .bind(id_tag)
             .bind(id_entry)
-            .execute(&mut *conn)
+            .execute(conn)
             .await?;
     }
     Ok(())
@@ -224,7 +222,7 @@ pub async fn tag_entry(
 /// Used after a refresh commits, because filter actions that add a label need real entry ids and
 /// so can only run once the staged rows exist.
 pub async fn tag_entries(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_tag: i64,
     id_entries: &[i64],
 ) -> Result<usize> {
@@ -238,51 +236,51 @@ pub async fn tag_entries(
         // One statement per chunk rather than per row: a refresh can commit thousands of articles
         // and a label rule matching most of them would otherwise issue thousands of inserts.
         let mut builder =
-            QueryBuilder::<Sqlite>::new("INSERT OR IGNORE INTO entrytag (id_tag, id_entry)");
-        builder.push_values(chunk.iter().copied(), |mut row, id_entry| {
+            QueryBuilder::new("INSERT OR IGNORE INTO entrytag (id_tag, id_entry)");
+        builder.push_values(chunk.iter().copied(), |row, id_entry| {
             row.push_bind(id_tag).push_bind(id_entry);
         });
-        added += builder.build().execute(&mut *conn).await?.rows_affected() as usize;
+        added += builder.build().execute(conn).await? as usize;
     }
     Ok(added)
 }
 
-pub async fn untag_entry(conn: &mut SqliteConnection, id_tag: i64, id_entry: i64) -> Result<bool> {
+pub async fn untag_entry(conn: &Connection, id_tag: i64, id_entry: i64) -> Result<bool> {
     Ok(
-        sqlx::query("DELETE FROM entrytag WHERE id_tag = ?1 AND id_entry = ?2")
+        query("DELETE FROM entrytag WHERE id_tag = ?1 AND id_entry = ?2")
             .bind(id_tag)
             .bind(id_entry)
-            .execute(&mut *conn)
+            .execute(conn)
             .await?
-            .rows_affected()
+            
             > 0,
     )
 }
 
 /// Replaces an article's labels with exactly `id_tags`.
 pub async fn set_entry_tags(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_entry: i64,
     id_tags: &[i64],
 ) -> Result<()> {
-    let mut tx = conn.begin().await?;
-    sqlx::query("DELETE FROM entrytag WHERE id_entry = ?1")
+    let tx = crate::db::query::begin(conn).await?;
+    query("DELETE FROM entrytag WHERE id_entry = ?1")
         .bind(id_entry)
-        .execute(&mut *tx)
+        .execute(&tx)
         .await?;
     for id_tag in id_tags {
-        sqlx::query("INSERT OR IGNORE INTO entrytag (id_tag, id_entry) VALUES (?1, ?2)")
+        query("INSERT OR IGNORE INTO entrytag (id_tag, id_entry) VALUES (?1, ?2)")
             .bind(*id_tag)
             .bind(id_entry)
-            .execute(&mut *tx)
+            .execute(&tx)
             .await?;
     }
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn labels_for_entry(conn: &mut SqliteConnection, id_entry: i64) -> Result<Vec<Tag>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+pub async fn labels_for_entry(conn: &Connection, id_entry: i64) -> Result<Vec<Tag>> {
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS_ALIASED)
         .push(
@@ -295,11 +293,11 @@ pub async fn labels_for_entry(conn: &mut SqliteConnection, id_entry: i64) -> Res
             "
          ORDER BY t.name COLLATE NOCASE",
         );
-    Ok(builder
+    builder
         .build()
-        .try_map(|row: SqliteRow| tag_of(&row))
-        .fetch_all(&mut *conn)
-        .await?)
+        .try_map(|row: &Row| tag_of(row))
+        .fetch_all(conn)
+        .await
 }
 
 /// Labels for many articles in one query, keyed by entry id.
@@ -307,12 +305,12 @@ pub async fn labels_for_entry(conn: &mut SqliteConnection, id_entry: i64) -> Res
 /// The list endpoint needs this for every row on the page; fetching per entry would be a classic
 /// N+1 — 50 extra queries per page of 50 articles.
 pub async fn labels_for_entries(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_entries: &[i64],
 ) -> Result<HashMap<i64, Vec<Tag>>> {
     let mut out: HashMap<i64, Vec<Tag>> = HashMap::new();
     for chunk in chunks(id_entries, 0) {
-        let mut builder = QueryBuilder::<Sqlite>::new(
+        let mut builder = QueryBuilder::new(
             "SELECT et.id_entry, t.id, t.id_user, t.name, t.attributes, t.name_folded
              FROM entrytag et
              INNER JOIN tag t ON t.id = et.id_tag
@@ -326,7 +324,7 @@ pub async fn labels_for_entries(
         let rows = builder
             .build()
             .try_map(entry_label_of)
-            .fetch_all(&mut *conn)
+            .fetch_all(conn)
             .await?;
         for (entry_id, tag) in rows {
             out.entry(entry_id).or_default().push(tag);
@@ -337,16 +335,16 @@ pub async fn labels_for_entries(
 
 /// The newest entry id carrying each label, for the compat API's `newestItemTimestampUsec`.
 pub async fn newest_item_per_tag(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
 ) -> Result<std::collections::HashMap<i64, i64>> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
+    let rows: Vec<(i64, i64)> = query_as(
         "SELECT et.id_tag, MAX(e.id) FROM entrytag et
          INNER JOIN entry e ON e.id = et.id_entry
          WHERE e.id_user = ?1 GROUP BY et.id_tag",
     )
     .bind(id_user)
-    .fetch_all(&mut *conn)
+    .fetch_all(conn)
     .await?;
     Ok(rows.into_iter().collect())
 }

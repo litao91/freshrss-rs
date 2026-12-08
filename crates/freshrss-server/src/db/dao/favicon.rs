@@ -4,8 +4,8 @@
 //! read is by `id_feed`, which is already user-scoped through the `feed` row it references; the
 //! handler that calls this has loaded that feed under the caller's own id.
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use crate::db::query::{Row, query};
+use turso::Connection;
 
 use crate::error::Result;
 
@@ -20,7 +20,7 @@ pub struct CachedIcon {
     pub fetched_at: i64,
 }
 
-fn from_row(row: SqliteRow) -> std::result::Result<CachedIcon, sqlx::Error> {
+fn from_row(row: &Row) -> Result<CachedIcon> {
     Ok(CachedIcon {
         url: row.try_get("url")?,
         content_type: row.try_get("content_type")?,
@@ -29,26 +29,24 @@ fn from_row(row: SqliteRow) -> std::result::Result<CachedIcon, sqlx::Error> {
     })
 }
 
-pub async fn find(conn: &mut SqliteConnection, id_feed: i64) -> Result<Option<CachedIcon>> {
-    Ok(
-        sqlx::query("SELECT url, content_type, body, fetched_at FROM favicon WHERE id_feed = ?1")
+pub async fn find(conn: &Connection, id_feed: i64) -> Result<Option<CachedIcon>> {
+    query("SELECT url, content_type, body, fetched_at FROM favicon WHERE id_feed = ?1")
             .bind(id_feed)
             .try_map(from_row)
-            .fetch_optional(&mut *conn)
-            .await?,
-    )
+            .fetch_optional(conn)
+            .await
 }
 
 /// Stores or replaces a feed's cached icon.
 pub async fn upsert(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     url: &str,
     content_type: &str,
     body: &[u8],
     fetched_at: i64,
 ) -> Result<()> {
-    sqlx::query(
+    query(
         "INSERT INTO favicon (id_feed, url, content_type, body, fetched_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (id_feed) DO UPDATE SET
@@ -62,7 +60,7 @@ pub async fn upsert(
     .bind(content_type)
     .bind(body)
     .bind(fetched_at)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(())
 }

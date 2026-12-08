@@ -34,11 +34,10 @@ bytes = "1.12.2"
 futures = "0.3.34"
 
 # --- storage ---------------------------------------------------------------
-# `macros` is deliberately off: there is no compile-time database to check against, so every
-# statement is a runtime `query`/`query_as` with a `FromRow` derive.
-sqlx = { version = "0.8.6", default-features = false, features = [
-    "derive", "migrate", "runtime-tokio", "sqlite",
-] }
+# Turso: the Rust-native, SQLite-compatible engine that replaces sqlx's SQLite driver. Pinned
+# exactly while it is pre-1.0. No default features: the cloud-sync/TLS stack is not used by the
+# embedded local mode, and aws-lc would drag a C/CMake build into every compile.
+turso = { version = "=0.8.4", default-features = false }
 
 # --- http client -----------------------------------------------------------
 # `socks` is what makes `ALL_PROXY=socks5://…` work: reqwest reads the proxy environment

@@ -31,8 +31,7 @@ use freshrss_server::db::Db;
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::subsequence;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row as _, Sqlite};
+use freshrss_server::db::query::{QueryBuilder, Row as QueryRow, query, query_scalar};
 
 use common::{insert_entry, SeededEntry};
 
@@ -230,7 +229,7 @@ impl Harness {
         // placeholders and pushed back piece by piece for the same reason — `push_bind` emits a
         // placeholder of its own, so pushing the fragment's text whole would leave its `?`s unbound.
         let mut builder =
-            QueryBuilder::<Sqlite>::new("SELECT e.id FROM entry e WHERE e.id_user = ");
+            QueryBuilder::new("SELECT e.id FROM entry e WHERE e.id_user = ");
         builder.push_bind(self.id_user).push(" AND (");
         let mut parts = fragment.sql.split('?');
         builder.push(parts.next().unwrap_or(""));
@@ -251,12 +250,12 @@ impl Harness {
         builder.push(") ORDER BY e.id");
 
         self.rt
-            .block_on(self.db.with(|mut conn| async move {
-                Ok(builder
+            .block_on(self.db.with(|conn| async move {
+                builder
                     .build()
-                    .try_map(|row: SqliteRow| row.try_get::<i64, _>(0))
-                    .fetch_all(&mut *conn)
-                    .await?)
+                    .try_map(|row: &QueryRow| row.try_get_idx::<i64>(0))
+                    .fetch_all(&conn)
+                    .await
             }))
             .expect("query runs")
             .into_iter()
@@ -352,9 +351,9 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
     let db = common::db().await;
 
     let (id_user, feed_ids, category_ids, label_ids, rows) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let id_user = user::insert(
-                &mut conn,
+                &conn,
                 &user::NewUser {
                     username: USER,
                     email: None,
@@ -364,7 +363,7 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
             )
             .await?;
             let other_user = user::insert(
-                &mut conn,
+                &conn,
                 &user::NewUser {
                     username: OTHER,
                     email: None,
@@ -374,13 +373,13 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
             )
             .await?;
 
-            let mut category_ids = vec![user::default_category_id(&mut conn, id_user)
+            let mut category_ids = vec![user::default_category_id(&conn, id_user)
                 .await?
                 .expect("seeded")];
             for (i, name) in ["Technology", "Etiquettes"].into_iter().enumerate() {
                 category_ids.push(
                     category::insert(
-                        &mut conn,
+                        &conn,
                         &category::NewCategory {
                             id_user,
                             name,
@@ -404,11 +403,11 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
                     format!("https://example.com/feed{i}.xml"),
                     format!("Feed {i}"),
                 );
-                f.id = feed::insert(&mut conn, &f).await?;
+                f.id = feed::insert(&conn, &f).await?;
                 // The last feed is deliberately left without a folder, so the "no category" branch of
                 // `c:` is exercised against a real NULL rather than only against a missing id.
                 let category = (i < 3).then_some(category_ids[i % 3]);
-                feed::update_category(&mut conn, f.id, id_user, category).await?;
+                feed::update_category(&conn, f.id, id_user, category).await?;
                 feed_ids.push(f.id);
                 feed_categories.push(category);
             }
@@ -416,16 +415,16 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
             // A second user's feed carrying the same vocabulary: any fragment that forgot its
             // `id_user` predicate would pick these rows up and the isolation test would fail.
             let mut foreign = Feed::new(other_user, "https://other.test/feed.xml", "Foreign");
-            foreign.id = feed::insert(&mut conn, &foreign).await?;
-            let foreign_category = user::default_category_id(&mut conn, other_user)
+            foreign.id = feed::insert(&conn, &foreign).await?;
+            let foreign_category = user::default_category_id(&conn, other_user)
                 .await?
                 .expect("seeded");
-            feed::update_category(&mut conn, foreign.id, other_user, Some(foreign_category))
+            feed::update_category(&conn, foreign.id, other_user, Some(foreign_category))
                 .await?;
 
             let mut label_ids = Vec::new();
             for name in LABELS {
-                label_ids.push(tag::insert(&mut conn, id_user, name).await?);
+                label_ids.push(tag::insert(&conn, id_user, name).await?);
             }
 
             let mut rows = Vec::new();
@@ -448,7 +447,7 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
                 // skipped them would be comparing the matcher against empty strings;
                 // `insert_entry` derives them from the plain text below.
                 insert_entry(
-                    &mut conn,
+                    &conn,
                     &SeededEntry {
                         id,
                         id_user,
@@ -475,7 +474,7 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
                 let mut attached_names = Vec::new();
                 for li in 0..(idx / 6) % 5 {
                     let label = (li + idx) % LABELS.len();
-                    tag::tag_entry(&mut conn, label_ids[label], id, true).await?;
+                    tag::tag_entry(&conn, label_ids[label], id, true).await?;
                     attached_ids.push(label_ids[label]);
                     attached_names.push(LABELS[label].to_owned());
                 }
@@ -516,7 +515,7 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
             // The other user gets rows whose titles also appear in Alice's corpus, and ids that
             // interleave with hers.
             for (i, title) in TITLES.iter().take(6).enumerate() {
-                sqlx::query(
+                query(
                     "INSERT INTO entry
                        (id, id_user, guid, title, author, content, link, date, lastSeen,
                         hash, is_read, is_favorite, id_feed, tags,
@@ -534,7 +533,7 @@ async fn seed() -> freshrss_server::Result<(Db, i64, Vec<i64>, Vec<i64>, Vec<i64
                 .bind(foreign.id)
                 .bind(freshrss_search::fold(title))
                 .bind(format!("https://other.test/{i}"))
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             }
 
@@ -874,11 +873,11 @@ fn the_sql_backend_never_crosses_the_user_boundary() {
     let h = &HARNESS;
     let id_user = h.id_user;
     let foreign: BTreeSet<i64> =
-        h.rt.block_on(h.db.with(|mut conn| async move {
+        h.rt.block_on(h.db.with(|conn| async move {
             let ids: Vec<i64> =
-                sqlx::query_scalar("SELECT e.id FROM entry e WHERE e.id_user <> ?1 ORDER BY e.id")
+                query_scalar("SELECT e.id FROM entry e WHERE e.id_user <> ?1 ORDER BY e.id")
                     .bind(id_user)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             Ok(ids)
         }))

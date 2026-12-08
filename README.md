@@ -1,7 +1,7 @@
 # freshrss-rs
 
 A self-hosted, multi-user web RSS reader. The backend is a Rust port of
-[FreshRSS](https://github.com/FreshRSS/FreshRSS) on `axum` + SQLite; the frontend reproduces the
+[FreshRSS](https://github.com/FreshRSS/FreshRSS) on `axum` + Turso (an embedded, SQLite-compatible engine); the frontend reproduces the
 [Feeddi](https://feeddi.com) reader UI.
 
 ## Quick start
@@ -11,7 +11,8 @@ A self-hosted, multi-user web RSS reader. The backend is a Rust port of
 npm --prefix web install
 npm --prefix web run build
 
-# 2. Build and run the server (creates and migrates data/freshrss.sqlite)
+# 2. Build and run the server (creates and migrates data/freshrss.sqlite; a database written
+#    by an older sqlx build opens in place and adopts its migration bookkeeping)
 cargo run -- serve
 # → http://127.0.0.1:8080
 
@@ -152,7 +153,7 @@ back is asked again.
 crates/
   freshrss-search/   BooleanSearch query language: lexer → parser → AST → {SQL, matcher}
   freshrss-feed/     RSS/Atom/JSON Feed parsing, sanitization, GUID/hash identity, discovery, OPML
-  freshrss-server/   domain types, SQLite DAOs, services, axum API, CLI, refresh scheduler
+  freshrss-server/   domain types, database DAOs (turso), services, axum API, CLI, refresh scheduler
 web/                 Svelte 5 + TypeScript SPA (Vite → ../static), overlays from svelte-widgets
 fixtures/            offline feed/HTML/OPML samples used by the tests
 tools/               maintenance scripts
@@ -192,7 +193,7 @@ that matter most:
 1. **Clean UTF-8 at rest.** FreshRSS stores text columns HTML-encoded and re-encodes every search
    term to match. We store plain text, which removes that whole dance and makes search work on the
    text users actually see. Consequence: a PHP FreshRSS database cannot be attached directly.
-2. **One shared SQLite database.** FreshRSS gives each user their own file. Sharing one database
+2. **One shared database file.** FreshRSS gives each user their own file. Sharing one database
    means entry ids must come from a global allocator rather than FreshRSS's
    `MAX(id) - COUNT(*)` renumbering, which would collide across users.
 3. **Folded columns instead of `LIKE`.** SQLite's `LIKE` is ASCII-case-insensitive only, and the

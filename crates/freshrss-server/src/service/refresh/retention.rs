@@ -76,12 +76,12 @@ pub async fn apply(
 ) -> Result<Retained> {
     let (id_user, category_id) = (feed.id_user, feed.category);
     let (config, category) = db
-        .with(move |mut conn| async move {
-            let config = user_dao::find_by_id(&mut conn, id_user)
+        .with(move |conn| async move {
+            let config = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .map(|user| user.config);
             let category = match category_id {
-                Some(id) => cat_dao::find_by_id(&mut conn, id, id_user).await?,
+                Some(id) => cat_dao::find_by_id(&conn, id, id_user).await?,
                 None => None,
             };
             Ok((config, category))
@@ -113,33 +113,33 @@ pub async fn apply(
 
     let id = feed.id;
     let runs = cleanup.runs();
-    db.with_writer(move |mut conn| async move {
+    db.with_writer(move |conn| async move {
         let mut retained = Retained::default();
 
         if runs {
             retained.deleted =
-                entry_retention::clean_old_entries(&mut conn, id, &archiving, now).await?;
+                entry_retention::clean_old_entries(&conn, id, &archiving, now).await?;
         }
         if read_upon_gone {
             retained.read_as_gone = if upstream_is_empty {
                 entry_dao::mark_read_feed(
-                    &mut conn,
+                    &conn,
                     id,
                     EntryId::from_micros(now.saturating_mul(MICROS_PER_SEC)),
                     now,
                 )
                 .await?
             } else {
-                entry_retention::mark_read_not_seen(&mut conn, id, now).await?
+                entry_retention::mark_read_not_seen(&conn, id, now).await?
             };
         }
         if let Some(keep) = keep_max_unread {
             retained.read_over_cap =
-                entry_retention::mark_read_max_unread(&mut conn, id, keep as usize).await?;
+                entry_retention::mark_read_max_unread(&conn, id, keep as usize).await?;
         }
 
         if !retained.is_empty() {
-            feed_dao::update_cached_values(&mut conn, &[id]).await?;
+            feed_dao::update_cached_values(&conn, &[id]).await?;
         }
         Ok(retained)
     })
@@ -148,6 +148,7 @@ pub async fn apply(
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::{query, query_as, query_scalar};
     use crate::config::MarkWhen;
     use crate::db::dao::{entry as entry_dao, feed as feed_dao, user as user_dao};
     use crate::db::support::db;
@@ -165,9 +166,9 @@ mod tests {
     async fn seeded(count: usize) -> (Db, Feed) {
         let store = db().await;
         let (feed, id_user) = store
-            .with(|mut conn| async move {
+            .with(|conn| async move {
                 let id_user = user_dao::insert(
-                    &mut conn,
+                    &conn,
                     &user_dao::NewUser {
                         username: "alice",
                         email: None,
@@ -177,8 +178,8 @@ mod tests {
                 )
                 .await?;
                 let mut feed = Feed::new(id_user, "https://e.example/f", "Example");
-                feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
-                feed.id = feed_dao::insert(&mut conn, &feed).await?;
+                feed.category = user_dao::default_category_id(&conn, id_user).await?;
+                feed.id = feed_dao::insert(&conn, &feed).await?;
                 Ok((feed, id_user))
             })
             .await
@@ -190,12 +191,12 @@ mod tests {
             entry.last_seen = NOW - (count as i64 - n as i64) * DAY;
             entry.is_read = true;
             store
-                .with(move |mut conn| async move { entry_dao::stage(&mut conn, &entry).await })
+                .with(move |conn| async move { entry_dao::stage(&conn, &entry).await })
                 .await
                 .expect("staged");
             store
-                .with(move |mut conn| async move {
-                    entry_dao::commit_staged(&mut conn, id_user).await
+                .with(move |conn| async move {
+                    entry_dao::commit_staged(&conn, id_user).await
                 })
                 .await
                 .expect("committed");
@@ -206,11 +207,11 @@ mod tests {
     /// The guids still stored, optionally only the unread ones.
     async fn guids(db: &Db, id_feed: i64, unread_only: bool) -> Vec<String> {
         let db = db.clone();
-        db.with(move |mut conn| async move {
+        db.with(move |conn| async move {
             let rows: Vec<(String, bool)> =
-                sqlx::query_as("SELECT guid, is_read FROM entry WHERE id_feed = ?1 ORDER BY id")
+                query_as("SELECT guid, is_read FROM entry WHERE id_feed = ?1 ORDER BY id")
                     .bind(id_feed)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             Ok(rows
                 .into_iter()
@@ -231,13 +232,13 @@ mod tests {
     ) -> Feed {
         let (id, id_user) = (feed.id, feed.id_user);
         let db = db.clone();
-        db.with(move |mut conn| async move {
-            let mut stored = feed_dao::find_by_id(&mut conn, id, id_user)
+        db.with(move |conn| async move {
+            let mut stored = feed_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .expect("feed");
             mutate(&mut stored.attributes);
-            feed_dao::update_attributes(&mut conn, id, id_user, &stored.attributes).await?;
-            feed_dao::find_by_id(&mut conn, id, id_user)
+            feed_dao::update_attributes(&conn, id, id_user, &stored.attributes).await?;
+            feed_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .ok_or_else(|| crate::error::Error::Internal("the feed vanished".to_owned()))
         })
@@ -264,8 +265,8 @@ mod tests {
     async fn the_users_archiving_applies_when_the_feed_sets_none() {
         let (db, feed) = seeded(6).await;
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            let mut user = user_dao::find_by_id(&mut conn, id_user)
+        db.with(move |conn| async move {
+            let mut user = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .expect("user");
             user.config.archiving = ArchivingOptions {
@@ -276,7 +277,7 @@ mod tests {
                 keep_labels: true,
                 keep_unreads: false,
             };
-            user_dao::update_config(&mut conn, id_user, &user.config).await
+            user_dao::update_config(&conn, id_user, &user.config).await
         })
         .await
         .expect("config stored");
@@ -292,8 +293,8 @@ mod tests {
     async fn a_feed_attribute_overrides_the_user() {
         let (db, feed) = seeded(6).await;
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            let mut user = user_dao::find_by_id(&mut conn, id_user)
+        db.with(move |conn| async move {
+            let mut user = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .expect("user");
             user.config.archiving = ArchivingOptions {
@@ -304,7 +305,7 @@ mod tests {
                 keep_labels: true,
                 keep_unreads: false,
             };
-            user_dao::update_config(&mut conn, id_user, &user.config).await
+            user_dao::update_config(&conn, id_user, &user.config).await
         })
         .await
         .expect("config stored");
@@ -334,22 +335,22 @@ mod tests {
     async fn read_upon_gone_reads_what_the_feed_dropped() {
         let (db, feed) = seeded(3).await;
         // g0 was last seen two refreshes ago; the others were seen now.
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             let ids: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
+                query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
                     .bind(feed.id)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
-            sqlx::query("UPDATE entry SET is_read = 0, lastSeen = ?2 WHERE id = ?1")
+            query("UPDATE entry SET is_read = 0, lastSeen = ?2 WHERE id = ?1")
                 .bind(ids[0])
                 .bind(NOW - 100)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             // g1 was seen at this refresh, so the ten-second grace must spare it.
-            sqlx::query("UPDATE entry SET is_read = 0, lastSeen = ?2 WHERE id = ?1")
+            query("UPDATE entry SET is_read = 0, lastSeen = ?2 WHERE id = ?1")
                 .bind(ids[1])
                 .bind(NOW)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
@@ -374,10 +375,10 @@ mod tests {
         // ids with the microsecond, so an article ingested earlier in this same second sits *above*
         // `now * 1_000_000`. One second ahead is the honest bound for "everything so far".
         let now = crate::domain::ids::now_unix() + 1;
-        db.with(|mut conn| async move {
-            sqlx::query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
+        db.with(|conn| async move {
+            query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
                 .bind(feed.id)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
@@ -398,10 +399,10 @@ mod tests {
     #[tokio::test]
     async fn the_unread_cap_reads_the_oldest_over_the_cap() {
         let (db, feed) = seeded(5).await;
-        db.with(|mut conn| async move {
-            sqlx::query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
+        db.with(|conn| async move {
+            query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
                 .bind(feed.id)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
@@ -422,10 +423,10 @@ mod tests {
     #[tokio::test]
     async fn a_negative_cap_is_ignored_rather_than_read_as_unlimited() {
         let (db, feed) = seeded(5).await;
-        db.with(|mut conn| async move {
-            sqlx::query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
+        db.with(|conn| async move {
+            query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
                 .bind(feed.id)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
@@ -448,8 +449,8 @@ mod tests {
         // other side, by asserting that skipping the cleanup leaves everything in place.
         let (db, feed) = seeded(6).await;
         let id_user = feed.id_user;
-        db.with(move |mut conn| async move {
-            let mut user = user_dao::find_by_id(&mut conn, id_user)
+        db.with(move |conn| async move {
+            let mut user = user_dao::find_by_id(&conn, id_user)
                 .await?
                 .expect("user");
             user.config.archiving.keep_period = Some("P1D".into());
@@ -457,7 +458,7 @@ mod tests {
                 gone: true,
                 ..MarkWhen::default()
             };
-            user_dao::update_config(&mut conn, id_user, &user.config).await
+            user_dao::update_config(&conn, id_user, &user.config).await
         })
         .await
         .expect("config stored");

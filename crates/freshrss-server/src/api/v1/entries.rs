@@ -261,29 +261,29 @@ pub async fn list_entries(
 
     let page = state
         .db
-        .with(move |mut conn| async move {
+        .with(move |conn| async move {
             // One extra row, so `has_more` does not need a second query.
             let mut probe = query.clone();
             probe.limit = query.limit.saturating_add(1);
 
-            let rows = list(&mut conn, &probe).await?;
+            let rows = list(&conn, &probe).await?;
             let has_more = rows.len() > query.limit;
             let rows = if has_more {
                 rows.into_iter().take(query.limit).collect()
             } else {
                 rows
             };
-            let unread = count_unread(&mut conn, &query).await?;
+            let unread = count_unread(&conn, &query).await?;
 
             let cursor = match (has_more, rows.last()) {
                 (true, Some(last)) => {
-                    let cursor = entry_query::cursor_after(&mut conn, &query, last.id).await?;
+                    let cursor = entry_query::cursor_after(&conn, &query, last.id).await?;
                     Some(entry_service::encode_cursor(&cursor)?)
                 }
                 _ => None,
             };
 
-            let items = entry_service::summaries(&mut conn, id_user, &rows).await?;
+            let items = entry_service::summaries(&conn, id_user, &rows).await?;
             Ok(EntryPageDto {
                 items,
                 cursor,
@@ -313,19 +313,19 @@ pub async fn show(
 
     let detail = state
         .db
-        .with(move |mut conn| async move {
-            let entry = entry_dao::find_by_id(&mut conn, id, id_user)
+        .with(move |conn| async move {
+            let entry = entry_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("entry {id:?}")))?;
-            let (full, feed) = entry_service::full(&mut conn, &entry).await?;
+            let (full, feed) = entry_service::full(&conn, &entry).await?;
 
             // The neighbours in *this* listing, not in the database: the reading pane's prev/next
             // buttons have to follow the order the reader is looking at, which a `sort=title` list
             // and a `sort=date` list disagree about.
             let mut next_query = query.clone();
             next_query.limit = 1;
-            next_query.cursor = Some(entry_query::cursor_after(&mut conn, &query, id).await?);
-            let next = list(&mut conn, &next_query)
+            next_query.cursor = Some(entry_query::cursor_after(&conn, &query, id).await?);
+            let next = list(&conn, &next_query)
                 .await?
                 .into_iter()
                 .next()
@@ -338,11 +338,11 @@ pub async fn show(
             prev_query.secondary_order = query.secondary_order.reverse();
             prev_query.cursor = Some(Cursor {
                 id,
-                values: entry_query::cursor_after(&mut conn, &query, id)
+                values: entry_query::cursor_after(&conn, &query, id)
                     .await?
                     .values,
             });
-            let prev = list(&mut conn, &prev_query)
+            let prev = list(&conn, &prev_query)
                 .await?
                 .into_iter()
                 .next()
@@ -401,22 +401,22 @@ async fn mark(
         .db
         // The writer lock, because this updates `entry`: without it a bulk mark-read and a refresh
         // commit contend for SQLite's single write lock and one of them gets SQLITE_BUSY.
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             // The sidebar's per-feed counters are cached columns, so the feeds whose read state
             // changed have to be recomputed in the same transaction or they stay stale until the
             // next refresh of that feed.
             let feeds = if refresh {
-                entry_dao::feed_ids_for(&mut conn, id_user, &ids).await?
+                entry_dao::feed_ids_for(&conn, id_user, &ids).await?
             } else {
                 Vec::new()
             };
             let n = match kind {
-                Mark::Read => entry_dao::mark_read(&mut conn, id_user, &ids, true).await?,
-                Mark::Unread => entry_dao::mark_read(&mut conn, id_user, &ids, false).await?,
-                Mark::Star => entry_dao::mark_favorite(&mut conn, id_user, &ids, true).await?,
-                Mark::Unstar => entry_dao::mark_favorite(&mut conn, id_user, &ids, false).await?,
+                Mark::Read => entry_dao::mark_read(&conn, id_user, &ids, true).await?,
+                Mark::Unread => entry_dao::mark_read(&conn, id_user, &ids, false).await?,
+                Mark::Star => entry_dao::mark_favorite(&conn, id_user, &ids, true).await?,
+                Mark::Unstar => entry_dao::mark_favorite(&conn, id_user, &ids, false).await?,
             };
-            crate::service::tree::refresh_counters(&mut conn, &feeds).await?;
+            crate::service::tree::refresh_counters(&conn, &feeds).await?;
             Ok(n)
         })
         .await
@@ -576,7 +576,7 @@ pub async fn mark_all_read(
     let marked = state
         .db
         // The writer lock, because this updates every `entry` row the filters select.
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             // Select the ids first. Updating through the same join the listing uses would work, but
             // it would hold a write lock for as long as the sort takes, and the id-select is the
             // part that benefits from the narrow columns anyway.
@@ -588,10 +588,10 @@ pub async fn mark_all_read(
                     // that is not this reader's would surface as a `RowNotFound` 500 — and, worse,
                     // would let one user probe for the existence of another's entry ids. `show`
                     // establishes ownership the same way before it computes neighbours.
-                    entry_dao::find_by_id(&mut conn, id, id_user)
+                    entry_dao::find_by_id(&conn, id, id_user)
                         .await?
                         .ok_or_else(|| Error::NotFound(format!("entry {id:?}")))?;
-                    let values = entry_query::cursor_after(&mut conn, &query, id)
+                    let values = entry_query::cursor_after(&conn, &query, id)
                         .await?
                         .values;
                     if direction == Direction::Above {
@@ -604,7 +604,7 @@ pub async fn mark_all_read(
                 }
                 None => select.cursor = None,
             }
-            let rows = list(&mut conn, &select).await?;
+            let rows = list(&conn, &select).await?;
             if rows.is_empty() {
                 return Ok(0);
             }
@@ -612,11 +612,11 @@ pub async fn mark_all_read(
             let mut feeds: Vec<i64> = rows.iter().map(|e| e.id_feed).collect();
             feeds.sort_unstable();
             feeds.dedup();
-            let marked = entry_dao::mark_read(&mut conn, id_user, &ids, true).await?;
+            let marked = entry_dao::mark_read(&conn, id_user, &ids, true).await?;
             if star {
-                entry_dao::mark_favorite(&mut conn, id_user, &ids, true).await?;
+                entry_dao::mark_favorite(&conn, id_user, &ids, true).await?;
             }
-            crate::service::tree::refresh_counters(&mut conn, &feeds).await?;
+            crate::service::tree::refresh_counters(&conn, &feeds).await?;
             Ok(marked)
         })
         .await
@@ -654,22 +654,22 @@ pub async fn add_label(
 
     let labels = state
         .db
-        .with(move |mut conn| async move {
+        .with(move |conn| async move {
             // Refuse early rather than after creating labels: an id belonging to another user must
             // not be discoverable, and must certainly not be writable.
-            if entry_dao::find_by_id(&mut conn, id, id_user)
+            if entry_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .is_none()
             {
                 return Err(Error::NotFound(format!("entry {id:?}")));
             }
             for name in &names {
-                let id_tag = tag_dao::find_or_create(&mut conn, id_user, name).await?;
-                tag_dao::tag_entry(&mut conn, id_tag, id.micros(), true).await?;
+                let id_tag = tag_dao::find_or_create(&conn, id_user, name).await?;
+                tag_dao::tag_entry(&conn, id_tag, id.micros(), true).await?;
             }
             // Every label on the article, so the reader replaces its chip list rather than
             // appending to it and getting duplicates when two tabs race.
-            Ok(tag_dao::labels_for_entry(&mut conn, id.micros())
+            Ok(tag_dao::labels_for_entry(&conn, id.micros())
                 .await?
                 .into_iter()
                 .map(|t| LabelRefDto {
@@ -694,19 +694,19 @@ pub async fn remove_label(
 
     let labels = state
         .db
-        .with(move |mut conn| async move {
-            if entry_dao::find_by_id(&mut conn, id, id_user)
+        .with(move |conn| async move {
+            if entry_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .is_none()
             {
                 return Err(Error::NotFound(format!("entry {id:?}")));
             }
-            if let Some(tag) = tag_dao::find_by_name(&mut conn, id_user, &name).await? {
-                tag_dao::untag_entry(&mut conn, tag.id, id.micros()).await?;
+            if let Some(tag) = tag_dao::find_by_name(&conn, id_user, &name).await? {
+                tag_dao::untag_entry(&conn, tag.id, id.micros()).await?;
             }
             // Removing a label that was not there is not an error: the reader's view and the
             // database can disagree after two tabs, and the wanted end state is the same either way.
-            Ok(tag_dao::labels_for_entry(&mut conn, id.micros())
+            Ok(tag_dao::labels_for_entry(&conn, id.micros())
                 .await?
                 .into_iter()
                 .map(|t| LabelRefDto {
@@ -765,11 +765,11 @@ pub async fn fulltext(
 
     let (entry, feed) = state
         .db
-        .with(move |mut conn| async move {
-            let entry = entry_dao::find_by_id(&mut conn, id, id_user)
+        .with(move |conn| async move {
+            let entry = entry_dao::find_by_id(&conn, id, id_user)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("entry {id:?}")))?;
-            let feed = feed_dao::find_by_id(&mut conn, entry.id_feed, id_user)
+            let feed = feed_dao::find_by_id(&conn, entry.id_feed, id_user)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("feed {}", entry.id_feed)))?;
             Ok((entry, feed))
@@ -817,8 +817,8 @@ pub async fn fulltext(
         let attributes = entry.attributes.clone();
         state
             .db
-            .with_writer(move |mut conn| async move {
-                entry_dao::update_attributes(&mut conn, id.micros(), id_user, &attributes).await
+            .with_writer(move |conn| async move {
+                entry_dao::update_attributes(&conn, id.micros(), id_user, &attributes).await
             })
             .await
             .map_err(ApiError)?;

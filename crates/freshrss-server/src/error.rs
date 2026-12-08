@@ -15,7 +15,7 @@ pub fn validation(reason: impl Into<String>) -> Error {
 
 /// The crate's error type.
 ///
-/// The bulky source errors are boxed. `sqlx::Error` is a wide enum and `figment::Error` pushes
+/// The bulky source errors are boxed. `turso::Error` is a wide enum and `figment::Error` pushes
 /// `ConfigError` past 200; because `Result<T, Error>` is the return type of every DAO, service and
 /// handler, an unboxed variant makes *each* of those Results that size. Clippy reports it once on
 /// the enum, but the cost is paid at every call site.
@@ -23,9 +23,11 @@ pub fn validation(reason: impl Into<String>) -> Error {
 pub enum Error {
     // --- storage ---
     #[error("sqlite: {0}")]
-    Sqlite(#[source] Box<sqlx::Error>),
+    Sqlite(#[source] Box<turso::Error>),
     #[error("schema migration: {0}")]
-    Migrate(#[source] Box<sqlx::migrate::MigrateError>),
+    Migrate(#[source] Box<crate::db::migrate::MigrationError>),
+    #[error("no rows returned by query")]
+    RowNotFound,
     #[error("could not open {path}: {source}")]
     OpenDb {
         path: String,
@@ -104,7 +106,7 @@ impl Error {
     /// Short stable machine-readable code for the API error envelope.
     pub fn code(&self) -> &'static str {
         match self {
-            Error::Sqlite(_) | Error::Migrate(_) => "db",
+            Error::Sqlite(_) | Error::Migrate(_) | Error::RowNotFound => "db",
             Error::OpenDb { .. } => "db_open",
             Error::WrongTextEncoding { .. } => "db_encoding",
             Error::Unauthorized => "unauthorized",
@@ -141,8 +143,8 @@ macro_rules! box_from {
     };
 }
 
-box_from!(sqlx::Error => Sqlite);
-box_from!(sqlx::migrate::MigrateError => Migrate);
+box_from!(turso::Error => Sqlite);
+box_from!(crate::db::migrate::MigrationError => Migrate);
 box_from!(freshrss_feed::FeedError => Feed);
 box_from!(freshrss_search::SearchError => Search);
 box_from!(crate::config::ConfigError => Config);

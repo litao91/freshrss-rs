@@ -103,8 +103,8 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     // probes, so it must fail when the store is unusable.
     let probe = state
         .db
-        .with(|mut conn| async move {
-            let one: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+        .with(|conn| async move {
+            let one: i64 = crate::db::query::query_scalar("SELECT 1").fetch_one(&conn).await?;
             Ok(one)
         })
         .await;
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(
             body["schema"].as_i64().unwrap(),
-            crate::db::bundled_schema_version()
+            crate::db::migrate::bundled_schema_version()
         );
     }
 

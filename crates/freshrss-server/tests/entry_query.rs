@@ -26,7 +26,7 @@ use freshrss_server::domain::priority::Priority;
 use freshrss_server::domain::sort::{Order, SecondarySort, Sort};
 use freshrss_server::domain::state::EntryState;
 use freshrss_server::{Error, Result};
-use sqlx::{QueryBuilder, Row as _, Sqlite, TypeInfo as _, ValueRef as _};
+use freshrss_server::db::query::{QueryBuilder, query, query_scalar};
 
 use common::{insert_entry, SeededEntry};
 
@@ -49,9 +49,9 @@ async fn corpus() -> Corpus {
     let db = common::db().await;
 
     let (id_user, other_user, feeds, categories, labels) = db
-        .with(|mut conn| async move {
+        .with(|conn| async move {
             let id_user = user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -61,7 +61,7 @@ async fn corpus() -> Corpus {
             )
             .await?;
             let other_user = user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "bob",
                     email: None,
@@ -71,13 +71,13 @@ async fn corpus() -> Corpus {
             )
             .await?;
 
-            let mut categories = vec![user_dao::default_category_id(&mut conn, id_user)
+            let mut categories = vec![user_dao::default_category_id(&conn, id_user)
                 .await?
                 .expect("seeded")];
             for (i, name) in ["News", "Technology"].into_iter().enumerate() {
                 categories.push(
                     cat_dao::insert(
-                        &mut conn,
+                        &conn,
                         &cat_dao::NewCategory {
                             id_user,
                             name,
@@ -109,15 +109,15 @@ async fn corpus() -> Corpus {
                     format!("Feed {i}")
                 };
                 let mut f = Feed::new(id_user, format!("https://example.com/feed{i}.xml"), name);
-                f.id = feed_dao::insert(&mut conn, &f).await?;
-                feed_dao::update_category(&mut conn, f.id, id_user, Some(category)).await?;
-                feed_dao::update_priority(&mut conn, f.id, id_user, priority).await?;
+                f.id = feed_dao::insert(&conn, &f).await?;
+                feed_dao::update_category(&conn, f.id, id_user, Some(category)).await?;
+                feed_dao::update_priority(&conn, f.id, id_user, priority).await?;
                 feeds.push(f.id);
             }
 
             let mut labels = Vec::new();
             for name in ["todo", "reading"] {
-                labels.push(tag_dao::insert(&mut conn, id_user, name).await?);
+                labels.push(tag_dao::insert(&conn, id_user, name).await?);
             }
 
             for i in 0..ARTICLES {
@@ -133,7 +133,7 @@ async fn corpus() -> Corpus {
                 // The folded columns are what the search SQL reads, so the seed has to write them the
                 // way the DAOs would; `insert_entry` derives them from the plain text below.
                 insert_entry(
-                    &mut conn,
+                    &conn,
                     &SeededEntry {
                         id: id.micros(),
                         id_user,
@@ -158,7 +158,7 @@ async fn corpus() -> Corpus {
                 .await?;
 
                 if i % 6 == 0 {
-                    tag_dao::tag_entry(&mut conn, labels[(i % 2) as usize], id.micros(), true)
+                    tag_dao::tag_entry(&conn, labels[(i % 2) as usize], id.micros(), true)
                         .await?;
                 }
             }
@@ -166,11 +166,11 @@ async fn corpus() -> Corpus {
             // Bob's articles sit in Alice's id range and use the same titles, so a missing `id_user`
             // fence shows up as extra rows rather than as an obviously foreign record.
             let mut bob_feed = Feed::new(other_user, "https://other.test/feed.xml", "Shared name");
-            bob_feed.id = feed_dao::insert(&mut conn, &bob_feed).await?;
+            bob_feed.id = feed_dao::insert(&conn, &bob_feed).await?;
             for i in 0..40 {
                 let id = EntryId::from_unix(NOW - 86_400 * 30 + i * 900 + 1);
                 let title = format!("Article {:03}", i % 17);
-                sqlx::query(
+                query(
                     "INSERT INTO entry
                        (id, id_user, guid, title, author, content, link, date, lastSeen,
                         hash, is_read, is_favorite, id_feed, tags,
@@ -188,7 +188,7 @@ async fn corpus() -> Corpus {
                 .bind(bob_feed.id)
                 .bind(freshrss_search::fold(&title))
                 .bind(format!("https://other.test/{i}"))
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             }
 
@@ -250,7 +250,7 @@ async fn boundary(c: &Corpus, q: &EntryQuery, id: EntryId) -> Cursor {
     selects.extend(middle.map(str::to_owned));
     selects.extend(secondary.map(str::to_owned));
 
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut builder = QueryBuilder::new("SELECT ");
     {
         let mut columns = builder.separated(", ");
         for select in &selects {
@@ -266,21 +266,19 @@ async fn boundary(c: &Corpus, q: &EntryQuery, id: EntryId) -> Cursor {
     builder.push_bind(id.micros());
 
     let values =
-        c.db.with(|mut conn| async move {
-            let row = builder.build().fetch_one(&mut *conn).await?;
+        c.db.with(|conn| async move {
+            let row = builder.build().fetch_one(&conn).await?;
             (0..selects.len())
                 .map(|i| {
                     // Numeric expressions come back as integers and everything else as text, which
                     // is the distinction `CursorValue` exists to preserve. The type is read from the
                     // value rather than assumed, so a column that changed affinity is a loud failure.
-                    let raw = row.try_get_raw(i)?;
-                    let info = raw.type_info();
-                    Ok(match info.name() {
-                        "INTEGER" => CursorValue::Int(row.try_get(i)?),
-                        "TEXT" => CursorValue::Text(row.try_get(i)?),
-                        "NULL" => CursorValue::Text(String::new()),
+                    Ok(match row.value_idx(i)? {
+                        turso::Value::Integer(v) => CursorValue::Int(v),
+                        turso::Value::Text(t) => CursorValue::Text(t),
+                        turso::Value::Null => CursorValue::Text(String::new()),
                         found => unreachable!(
-                            "no sort column in this corpus is a real or a blob, got {found}"
+                            "no sort column in this corpus is a real or a blob, got {found:?}"
                         ),
                     })
                 })
@@ -301,7 +299,7 @@ async fn page_through(c: &Corpus, mut q: EntryQuery) -> Vec<EntryId> {
     for _ in 0..(ARTICLES as usize / PAGE + 8) {
         let query = &q;
         let page =
-            c.db.with(|mut conn| async move { list(&mut conn, query).await })
+            c.db.with(|conn| async move { list(&conn, query).await })
                 .await
                 .expect("lists");
         if page.is_empty() {
@@ -328,7 +326,7 @@ async fn whole_scope(c: &Corpus, q: &EntryQuery) -> Vec<EntryId> {
     let mut all = q.clone();
     all.limit = ARTICLES as usize * 2;
     all.cursor = None;
-    c.db.with(|mut conn| async move { list(&mut conn, &all).await })
+    c.db.with(|conn| async move { list(&conn, &all).await })
         .await
         .expect("lists")
         .into_iter()
@@ -338,7 +336,7 @@ async fn whole_scope(c: &Corpus, q: &EntryQuery) -> Vec<EntryId> {
 
 /// One listing, unwrapped.
 async fn list_page(c: &Corpus, q: &EntryQuery) -> Vec<Entry> {
-    c.db.with(|mut conn| async move { list(&mut conn, q).await })
+    c.db.with(|conn| async move { list(&conn, q).await })
         .await
         .expect("lists")
 }
@@ -347,7 +345,7 @@ async fn list_page(c: &Corpus, q: &EntryQuery) -> Vec<Entry> {
 async fn list_err(c: &Corpus, q: &EntryQuery, expected: &str) -> Error {
     match c
         .db
-        .with(|mut conn| async move { Ok(list(&mut conn, q).await) })
+        .with(|conn| async move { Ok(list(&conn, q).await) })
         .await
         .expect("the connection is borrowed whether or not the query is rejected")
     {
@@ -358,7 +356,7 @@ async fn list_err(c: &Corpus, q: &EntryQuery, expected: &str) -> Error {
 
 /// One unread count, unwrapped.
 async fn unread_count(c: &Corpus, q: &EntryQuery) -> i64 {
-    c.db.with(|mut conn| async move { count_unread(&mut conn, q).await })
+    c.db.with(|conn| async move { count_unread(&conn, q).await })
         .await
         .expect("counts")
 }
@@ -368,12 +366,12 @@ async fn unread_count(c: &Corpus, q: &EntryQuery) -> i64 {
 /// The statement is a literal this file wrote, and every placeholder in it is numbered, so it goes
 /// straight to `query_scalar` rather than through a builder.
 async fn count(c: &Corpus, statement: &'static str, params: Vec<i64>) -> i64 {
-    c.db.with(|mut conn| async move {
-        let mut query = sqlx::query_scalar(statement);
+    c.db.with(|conn| async move {
+        let mut query = query_scalar(statement);
         for value in params {
             query = query.bind(value);
         }
-        let total: i64 = query.fetch_one(&mut *conn).await?;
+        let total: i64 = query.fetch_one(&conn).await?;
         Ok(total)
     })
     .await
@@ -534,8 +532,8 @@ async fn an_article_arriving_mid_scroll_does_not_shift_the_pages() {
     let newcomer = EntryId::from_unix(NOW + 60);
     let (id_user, feed, newcomer_micros) = (c.id_user, c.feeds[0], newcomer.micros());
     c.db
-        .with(|mut conn| async move {
-            sqlx::query(
+        .with(|conn| async move {
+            query(
                 "INSERT INTO entry (id, id_user, guid, title, author, content, link, date, lastSeen,
                                      hash, is_read, is_favorite, id_feed, tags)
                  VALUES (?1,?2,'late','Late arrival','','<p>x</p>','https://example.com/late',?3,?3,?4,0,0,?5,'')",
@@ -545,7 +543,7 @@ async fn an_article_arriving_mid_scroll_does_not_shift_the_pages() {
             .bind(NOW + 60)
             .bind(vec![9u8; 16])
             .bind(feed)
-            .execute(&mut *conn)
+            .execute(&conn)
             .await?;
             Ok(())
         })
@@ -930,7 +928,7 @@ async fn the_rows_come_back_fully_populated() {
     // And it is the same row the direct lookup returns.
     let (id, id_user) = (row.id, c.id_user);
     let direct =
-        c.db.with(|mut conn| async move { entry_dao::find_by_id(&mut conn, id, id_user).await })
+        c.db.with(|conn| async move { entry_dao::find_by_id(&conn, id, id_user).await })
             .await
             .expect("finds")
             .expect("exists");

@@ -133,16 +133,16 @@ pub async fn preview(
 
     let response: PreviewResponse = state
         .db
-        .with(move |mut conn| async move {
-            let entry = entry_dao::find_by_id(&mut conn, EntryId::from_micros(id), id_user)
+        .with(move |conn| async move {
+            let entry = entry_dao::find_by_id(&conn, EntryId::from_micros(id), id_user)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("entry {id}")))?;
             // The folder and the labels are not columns on `entry`, so they have to be resolved
             // before the matcher can answer `c:` and `labels:` at all.
-            let category_id = feed_dao::find_by_id(&mut conn, entry.id_feed, id_user)
+            let category_id = feed_dao::find_by_id(&conn, entry.id_feed, id_user)
                 .await?
                 .and_then(|f| f.category);
-            let labels = tag_dao::labels_for_entry(&mut conn, entry.id.micros()).await?;
+            let labels = tag_dao::labels_for_entry(&conn, entry.id.micros()).await?;
             let target = SearchableEntry::new(entry, category_id, labels);
 
             let matched = matches(&expr, &target)?;

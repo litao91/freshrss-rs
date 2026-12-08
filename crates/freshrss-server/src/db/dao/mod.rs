@@ -1,9 +1,9 @@
 //! Data access.
 //!
-//! Every function here is `async` and takes `&mut SqliteConnection`. The only place a connection is
+//! Every function here is `async` and takes `&mut Connection`. The only place a connection is
 //! acquired from the pool is [`crate::db::Db::with`], so these otherwise read like ordinary
 //! functions: unit-testable against an in-memory database, and free to compose into a transaction
-//! because `conn.begin().await` yields something that derefs to the same `&mut SqliteConnection`.
+//! because `conn.unchecked_transaction().await` yields something that derefs to the same `&mut Connection`.
 //!
 //! Rows are read by column name, never by position. The wide `SELECT` lists these modules assemble
 //! have been reordered before and will be again; a positional read turns that into a silently
@@ -14,7 +14,7 @@
 //! this module has to enforce rather than one the filesystem gives us for free.
 //!
 //! Statements whose shape depends on a runtime value — an `IN` list, the entry listing — are
-//! assembled with [`sqlx::QueryBuilder`] rather than by formatting a string, so a value can only
+//! assembled with [`crate::db::query::QueryBuilder`] rather than by formatting a string, so a value can only
 //! ever reach the database as a bound parameter. [`push_in_list`] carries the one rule that has to
 //! hold across such a statement on SQLite.
 
@@ -30,77 +30,43 @@ pub mod tag;
 pub mod user;
 pub mod user_query;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Encode, QueryBuilder, Row as _, Sqlite, Type};
+use crate::db::query::Row;
+use crate::error::Result;
 
 use crate::domain::attributes::Attributes;
+
+// The bind-limit helpers live with the query surface they constrain; re-exported here because every
+// DAO module reaches for them through `super`.
+pub(super) use crate::db::query::{chunks, push_in_list, MAX_BIND_PARAMS};
 
 /// Reads an `attributes` column, tolerating NULL.
 ///
 /// # Errors
 ///
-/// Propagates a missing or wrongly-typed column rather than panicking on it, and returns `sqlx`'s
-/// error type because every row mapper it is called from already does. Every caller selects the
-/// column, so this is a programming error when it happens — but one that has to arrive as a 500 in
-/// the JSON envelope, not as a panic that takes the connection task down with it.
-pub fn row_attributes(row: &SqliteRow, column: &str) -> Result<Attributes, sqlx::Error> {
+/// Propagates a missing or wrongly-typed column rather than panicking on it. Every caller selects
+/// the column, so this is a programming error when it happens — but one that has to arrive as a 500
+/// in the JSON envelope, not as a panic that takes the connection task down with it.
+pub fn row_attributes(row: &Row, column: &str) -> Result<Attributes> {
     Ok(Attributes::from_db(
-        row.try_get::<Option<String>, _>(column)?.as_deref(),
+        row.try_get::<Option<String>>(column)?.as_deref(),
     ))
-}
-
-/// SQLite's `SQLITE_MAX_VARIABLE_NUMBER` defaults to 32766 on modern builds, but FreshRSS chunks at
-/// 998 to stay safe on older ones. The same conservative bound is kept here so a statement never
-/// fails on a deployment nobody tested.
-pub(super) const MAX_BIND_PARAMS: usize = 998;
-
-/// Splits `items` into chunks small enough to bind in one statement, leaving room for the `extra`
-/// parameters the rest of that statement binds.
-pub(super) fn chunks<T>(items: &[T], extra: usize) -> impl Iterator<Item = &[T]> {
-    items.chunks(MAX_BIND_PARAMS.saturating_sub(extra).max(1))
-}
-
-/// Appends `IN (?,?,…)` to `builder`, binding one value per element.
-///
-/// Every placeholder [`QueryBuilder`] emits is anonymous, and sqlx's SQLite driver binds an
-/// anonymous `?` by counting the anonymous placeholders before it. A statement must therefore be
-/// *all* anonymous: numbering one parameter `?1` while leaving the rest `?` restarts that count at
-/// the first bound value and silently binds the wrong ones. Building the list here, one `push_bind`
-/// per element, is what keeps text order and value order the same order.
-///
-/// An empty iterator emits `IN (NULL)`, which is false for every row: `IN ()` is a syntax error in
-/// SQLite, and an empty id set quietly becoming "every id" would be worse.
-pub(super) fn push_in_list<'q, T, I>(builder: &mut QueryBuilder<'q, Sqlite>, values: I)
-where
-    T: Encode<'q, Sqlite> + Type<Sqlite> + 'q,
-    I: IntoIterator<Item = T>,
-{
-    let mut values = values.into_iter().peekable();
-    builder.push("IN (");
-    if values.peek().is_none() {
-        builder.push("NULL");
-    } else {
-        let mut list = builder.separated(",");
-        for value in values {
-            list.push_bind(value);
-        }
-    }
-    builder.push(")");
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::QueryBuilder;
     use super::*;
-    use sqlx::SqlitePool;
+    use turso::Builder;
 
     /// A bare one-connection `:memory:` database. Deliberately not [`crate::db::Db`]: these tests
     /// are about the helpers, and a migrated schema would only get in the way.
-    async fn db() -> SqlitePool {
-        sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
+    async fn db() -> turso::Connection {
+        Builder::new_local(":memory:")
+            .build()
             .await
             .expect("in-memory db")
+            .connect()
+            .expect("connect")
     }
 
     #[test]
@@ -127,16 +93,15 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_list_is_false_for_every_row_rather_than_a_syntax_error() {
-        let pool = db().await;
-        sqlx::raw_sql("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1),(2);")
-            .execute(&pool)
+        let conn = db().await;
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1),(2);")
             .await
             .expect("seed");
-        let mut builder = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM t WHERE id ");
+        let mut builder = QueryBuilder::new("SELECT COUNT(*) FROM t WHERE id ");
         push_in_list(&mut builder, Vec::<i64>::new());
         let count: i64 = builder
             .build_query_scalar()
-            .fetch_one(&pool)
+            .fetch_one(&conn)
             .await
             .expect("query");
         assert_eq!(count, 0);
@@ -146,19 +111,18 @@ mod tests {
     async fn a_list_binds_the_values_that_follow_it() {
         // The reason a statement is all-anonymous or all-numbered and never mixed: a bare `?` after a
         // `?1` is bound from the start of the value list again, and the row would quietly not match.
-        let pool = db().await;
-        sqlx::raw_sql(
+        let conn = db().await;
+        conn.execute_batch(
             "CREATE TABLE t (a INTEGER, b INTEGER); INSERT INTO t VALUES (10,20),(11,21);",
         )
-        .execute(&pool)
         .await
         .expect("seed");
-        let mut builder = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM t WHERE a = ");
+        let mut builder = QueryBuilder::new("SELECT COUNT(*) FROM t WHERE a = ");
         builder.push_bind(10i64).push(" AND b ");
         push_in_list(&mut builder, [99i64, 20]);
         let count: i64 = builder
             .build_query_scalar()
-            .fetch_one(&pool)
+            .fetch_one(&conn)
             .await
             .expect("query");
         assert_eq!(count, 1, "the 99 matches nothing and the 20 does");

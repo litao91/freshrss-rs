@@ -111,8 +111,8 @@ async fn fever(
     let id_user = user.id;
     let last_refreshed = state
         .db
-        .with(move |mut conn| async move {
-            feed_dao::least_recently_refreshed(&mut conn, id_user).await
+        .with(move |conn| async move {
+            feed_dao::least_recently_refreshed(&conn, id_user).await
         })
         .await
         .ok()
@@ -216,9 +216,9 @@ async fn subscription_tree(
 ) -> crate::error::Result<(Value, Value, Value)> {
     let (feeds, categories) = state
         .db
-        .with(move |mut conn| async move {
-            let feeds = feed_dao::list(&mut conn, id_user).await?;
-            let categories = cat_dao::list(&mut conn, id_user).await?;
+        .with(move |conn| async move {
+            let feeds = feed_dao::list(&conn, id_user).await?;
+            let categories = cat_dao::list(&conn, id_user).await?;
             Ok((feeds, categories))
         })
         .await?;
@@ -270,7 +270,7 @@ async fn subscription_tree(
 async fn favicon_list(state: &AppState, id_user: i64) -> crate::error::Result<Value> {
     let feeds = state
         .db
-        .with(move |mut conn| async move { feed_dao::list(&mut conn, id_user).await })
+        .with(move |conn| async move { feed_dao::list(&conn, id_user).await })
         .await?;
     let mut out = Vec::new();
     for feed in feeds {
@@ -280,7 +280,7 @@ async fn favicon_list(state: &AppState, id_user: i64) -> crate::error::Result<Va
         let id_feed = feed.id;
         let icon = state
             .db
-            .with(move |mut conn| async move { favicon_dao::find(&mut conn, id_feed).await })
+            .with(move |conn| async move { favicon_dao::find(&conn, id_feed).await })
             .await?;
         let Some(icon) = icon else { continue };
         let data = format!(
@@ -334,8 +334,8 @@ async fn items(
             let ids: Vec<EntryId> = ids.into_iter().map(EntryId::from_micros).collect();
             let mut rows = state
                 .db
-                .with(move |mut conn| async move {
-                    entry_dao::list_by_ids(&mut conn, id_user, &ids).await
+                .with(move |conn| async move {
+                    entry_dao::list_by_ids(&conn, id_user, &ids).await
                 })
                 .await?;
             rows.sort_by_key(|e| e.id.micros());
@@ -373,7 +373,7 @@ async fn items(
             };
             let mut rows = state
                 .db
-                .with(move |mut conn| async move { list(&mut conn, &query).await })
+                .with(move |conn| async move { list(&conn, &query).await })
                 .await?;
             if let Some(feeds) = &feed_filter {
                 rows.retain(|e| feeds.contains(&e.id_feed));
@@ -386,7 +386,7 @@ async fn items(
     let total = {
         state
             .db
-            .with(move |mut conn| async move { entry_dao::count_states(&mut conn, id_user).await })
+            .with(move |conn| async move { entry_dao::count_states(&conn, id_user).await })
             .await?
             .total
     };
@@ -418,7 +418,7 @@ async fn category_feeds(
     let ids: Vec<i64> = raw.split(',').filter_map(|p| p.parse().ok()).collect();
     let feeds = state
         .db
-        .with(move |mut conn| async move { feed_dao::list(&mut conn, id_user).await })
+        .with(move |conn| async move { feed_dao::list(&conn, id_user).await })
         .await?;
     Ok(feeds
         .into_iter()
@@ -445,7 +445,7 @@ async fn id_list(state: &AppState, id_user: i64, entry_state: EntryState) -> Str
     };
     state
         .db
-        .with(move |mut conn| async move { list(&mut conn, &query).await })
+        .with(move |conn| async move { list(&conn, &query).await })
         .await
         .map(|rows| {
             rows.iter()
@@ -513,47 +513,47 @@ async fn apply_mark(
 
     let result: crate::error::Result<()> = state
         .db
-        .with_writer(move |mut conn| async move {
+        .with_writer(move |conn| async move {
             match work {
                 Work::Entries(ids, read) if !ids.is_empty() => {
-                    let feeds = entry_dao::feed_ids_for(&mut conn, id_user, &ids).await?;
-                    entry_dao::mark_read(&mut conn, id_user, &ids, read).await?;
-                    tree::refresh_counters(&mut conn, &feeds).await?;
+                    let feeds = entry_dao::feed_ids_for(&conn, id_user, &ids).await?;
+                    entry_dao::mark_read(&conn, id_user, &ids, read).await?;
+                    tree::refresh_counters(&conn, &feeds).await?;
                 }
                 Work::Star(ids, starred) if !ids.is_empty() => {
-                    entry_dao::mark_favorite(&mut conn, id_user, &ids, starred).await?;
+                    entry_dao::mark_favorite(&conn, id_user, &ids, starred).await?;
                 }
                 Work::Feed(feed_id, bound) if feed_id > 0 => {
-                    entry_dao::mark_read_feed(&mut conn, feed_id, EntryId::from_micros(bound), now)
+                    entry_dao::mark_read_feed(&conn, feed_id, EntryId::from_micros(bound), now)
                         .await?;
-                    tree::refresh_counters(&mut conn, &[feed_id]).await?;
+                    tree::refresh_counters(&conn, &[feed_id]).await?;
                 }
                 Work::Group(0, bound) => {
-                    entry_dao::mark_read_all(&mut conn, id_user, EntryId::from_micros(bound), now)
+                    entry_dao::mark_read_all(&conn, id_user, EntryId::from_micros(bound), now)
                         .await?;
-                    let feeds: Vec<i64> = feed_dao::list(&mut conn, id_user)
+                    let feeds: Vec<i64> = feed_dao::list(&conn, id_user)
                         .await?
                         .into_iter()
                         .map(|f| f.id)
                         .collect();
-                    tree::refresh_counters(&mut conn, &feeds).await?;
+                    tree::refresh_counters(&conn, &feeds).await?;
                 }
                 Work::Group(group_id, bound) => {
                     entry_dao::mark_read_category(
-                        &mut conn,
+                        &conn,
                         id_user,
                         group_id,
                         EntryId::from_micros(bound),
                         now,
                     )
                     .await?;
-                    let feeds: Vec<i64> = feed_dao::list(&mut conn, id_user)
+                    let feeds: Vec<i64> = feed_dao::list(&conn, id_user)
                         .await?
                         .into_iter()
                         .filter(|f| f.category == Some(group_id))
                         .map(|f| f.id)
                         .collect();
-                    tree::refresh_counters(&mut conn, &feeds).await?;
+                    tree::refresh_counters(&conn, &feeds).await?;
                 }
                 _ => {}
             }

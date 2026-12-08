@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use base64::Engine as _;
-use sqlx::SqliteConnection;
+use turso::Connection;
 
 use crate::api::dto::{EntryFullDto, EntrySummaryDto, FeedRefDto, LabelRefDto};
 use crate::db::dao::entry_query::Cursor;
@@ -40,7 +40,7 @@ struct Lookups {
 }
 
 impl Lookups {
-    async fn load(conn: &mut SqliteConnection, id_user: i64, entries: &[Entry]) -> Result<Self> {
+    async fn load(conn: &Connection, id_user: i64, entries: &[Entry]) -> Result<Self> {
         let feed_ids: Vec<i64> = unique(entries.iter().map(|e| e.id_feed));
         let entry_ids: Vec<i64> = entries.iter().map(|e| e.id.micros()).collect();
 
@@ -92,7 +92,7 @@ impl Lookups {
 
 /// Renders a page of entries as summaries, in the order given.
 pub async fn summaries(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     entries: &[Entry],
 ) -> Result<Vec<EntrySummaryDto>> {
@@ -102,7 +102,7 @@ pub async fn summaries(
 
 /// Renders one entry with its body, for the reading pane.
 pub async fn full(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     entry: &Entry,
 ) -> Result<(EntryFullDto, FeedRefDto)> {
     let lookups = Lookups::load(conn, entry.id_user, std::slice::from_ref(entry)).await?;
@@ -172,7 +172,7 @@ fn feed_ref(id: i64, feed: Option<&Feed>) -> FeedRefDto {
 }
 
 /// The feed a single entry belongs to, for the reading pane's header.
-pub async fn feed_of(conn: &mut SqliteConnection, entry: &Entry) -> Result<FeedRefDto> {
+pub async fn feed_of(conn: &Connection, entry: &Entry) -> Result<FeedRefDto> {
     let feed = feed_dao::find_by_id(conn, entry.id_feed, entry.id_user).await?;
     Ok(feed_ref(entry.id_feed, feed.as_ref()))
 }

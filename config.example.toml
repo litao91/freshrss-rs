@@ -14,12 +14,14 @@ static_dir = "static"
 # allowed_origins = ["http://localhost:5173"]
 
 [database]
-# SQLite database file. Created (with the full schema) if missing.
+# Database file, opened by the embedded Turso engine (SQLite-compatible file format). Created
+# with the full schema if missing; a file written by an older sqlx build opens in place and its
+# migration bookkeeping is adopted on first start.
 path = "data/freshrss.sqlite"
-# Connection pool ceiling. SQLite is single-writer, so a small pool is right; WAL keeps
+# Ceiling on concurrent database borrows. Writes still serialize on one writer lock; WAL keeps
 # readers concurrent.
 pool_size = 8
-# Milliseconds a writer waits on SQLITE_BUSY before giving up.
+# Milliseconds a writer waits on a busy database before giving up.
 busy_timeout_ms = 10000
 
 [session]

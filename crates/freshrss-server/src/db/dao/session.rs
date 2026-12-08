@@ -4,12 +4,14 @@
 //! revoked individually, and swept when it expires. A signed-JWT cookie would be stateless but
 //! then "sign out everywhere" and the account menu's session list are both impossible.
 
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use crate::db::query::query;
+use crate::db::query::QueryBuilder;
+use turso::Connection;
 
 use crate::domain::ids::now_unix;
 use crate::error::Result;
 
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     pub id: String,
     pub id_user: i64,
@@ -17,6 +19,19 @@ pub struct Session {
     pub expires_at: i64,
     pub ip: Option<String>,
     pub user_agent: Option<String>,
+}
+
+impl crate::db::query::FromRow for Session {
+    fn from_row(row: &crate::db::query::Row) -> Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            id_user: row.try_get("id_user")?,
+            created_at: row.try_get("created_at")?,
+            expires_at: row.try_get("expires_at")?,
+            ip: row.try_get("ip")?,
+            user_agent: row.try_get("user_agent")?,
+        })
+    }
 }
 
 impl Session {
@@ -27,7 +42,7 @@ impl Session {
 
 /// Creates a session with a random id and returns it.
 pub async fn create(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     ttl_secs: i64,
     ip: Option<&str>,
@@ -44,7 +59,7 @@ pub async fn create(
         ip: ip.map(str::to_string),
         user_agent: user_agent.map(str::to_string),
     };
-    sqlx::query(
+    query(
         "INSERT INTO session (id, id_user, created_at, expires_at, ip, user_agent)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )
@@ -54,7 +69,7 @@ pub async fn create(
     .bind(session.expires_at)
     .bind(&session.ip)
     .bind(&session.user_agent)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(session)
 }
@@ -69,9 +84,9 @@ const COLUMNS_ALIASED: &str = "s.id, s.id_user, s.created_at, s.expires_at, s.ip
 ///
 /// Expiry is enforced here rather than only by the cookie's `Max-Age`, because a cookie can be
 /// replayed after the account was disabled and because the sweep is opportunistic.
-pub async fn find_valid(conn: &mut SqliteConnection, id: &str) -> Result<Option<Session>> {
+pub async fn find_valid(conn: &Connection, id: &str) -> Result<Option<Session>> {
     let now = now_unix();
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut builder = QueryBuilder::new("SELECT ");
     builder.push(COLUMNS_ALIASED).push(
         " FROM session s
          INNER JOIN user u ON u.id = s.id_user
@@ -82,72 +97,72 @@ pub async fn find_valid(conn: &mut SqliteConnection, id: &str) -> Result<Option<
         .push(" AND s.expires_at > ")
         .push_bind(now)
         .push(" AND u.enabled = 1");
-    Ok(builder
+    builder
         .build_query_as::<Session>()
-        .fetch_optional(&mut *conn)
-        .await?)
+        .fetch_optional(conn)
+        .await
 }
 
-pub async fn find(conn: &mut SqliteConnection, id: &str) -> Result<Option<Session>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+pub async fn find(conn: &Connection, id: &str) -> Result<Option<Session>> {
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM session WHERE id = ")
         .push_bind(id);
-    Ok(builder
+    builder
         .build_query_as::<Session>()
-        .fetch_optional(&mut *conn)
-        .await?)
+        .fetch_optional(conn)
+        .await
 }
 
-pub async fn list_for_user(conn: &mut SqliteConnection, id_user: i64) -> Result<Vec<Session>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+pub async fn list_for_user(conn: &Connection, id_user: i64) -> Result<Vec<Session>> {
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM session WHERE id_user = ")
         .push_bind(id_user)
         .push(" ORDER BY created_at DESC");
-    Ok(builder
+    builder
         .build_query_as::<Session>()
-        .fetch_all(&mut *conn)
-        .await?)
+        .fetch_all(conn)
+        .await
 }
 
-pub async fn revoke(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
-    Ok(sqlx::query("DELETE FROM session WHERE id = ?1")
+pub async fn revoke(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(query("DELETE FROM session WHERE id = ?1")
         .bind(id)
-        .execute(&mut *conn)
+        .execute(conn)
         .await?
-        .rows_affected()
+        
         > 0)
 }
 
-pub async fn revoke_for_user(conn: &mut SqliteConnection, id_user: i64) -> Result<usize> {
-    Ok(sqlx::query("DELETE FROM session WHERE id_user = ?1")
+pub async fn revoke_for_user(conn: &Connection, id_user: i64) -> Result<usize> {
+    Ok(query("DELETE FROM session WHERE id_user = ?1")
         .bind(id_user)
-        .execute(&mut *conn)
+        .execute(conn)
         .await?
-        .rows_affected() as usize)
+         as usize)
 }
 
 /// Signs out every session except `keep`, for "sign out other devices" after a password change.
-pub async fn revoke_others(conn: &mut SqliteConnection, id_user: i64, keep: &str) -> Result<usize> {
+pub async fn revoke_others(conn: &Connection, id_user: i64, keep: &str) -> Result<usize> {
     Ok(
-        sqlx::query("DELETE FROM session WHERE id_user = ?1 AND id <> ?2")
+        query("DELETE FROM session WHERE id_user = ?1 AND id <> ?2")
             .bind(id_user)
             .bind(keep)
-            .execute(&mut *conn)
+            .execute(conn)
             .await?
-            .rows_affected() as usize,
+             as usize,
     )
 }
 
 /// Deletes expired sessions. Runs opportunistically from the scheduler rather than on a timer of
 /// its own; a stale row is inert, so an occasional skip costs nothing.
-pub async fn sweep_expired(conn: &mut SqliteConnection) -> Result<usize> {
-    Ok(sqlx::query("DELETE FROM session WHERE expires_at <= ?1")
+pub async fn sweep_expired(conn: &Connection) -> Result<usize> {
+    Ok(query("DELETE FROM session WHERE expires_at <= ?1")
         .bind(now_unix())
-        .execute(&mut *conn)
+        .execute(conn)
         .await?
-        .rows_affected() as usize)
+         as usize)
 }

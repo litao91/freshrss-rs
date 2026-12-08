@@ -53,8 +53,8 @@ pub async fn resolve_stream(ctx: &Ctx<'_>, raw: &str) -> Option<Stream> {
                 let url = rest.to_owned();
                 ctx.state
                     .db
-                    .with(move |mut conn| async move {
-                        feed_dao::find_by_url(&mut conn, id_user, &url).await
+                    .with(move |conn| async move {
+                        feed_dao::find_by_url(&conn, id_user, &url).await
                     })
                     .await
                     .ok()
@@ -71,11 +71,11 @@ pub async fn resolve_stream(ctx: &Ctx<'_>, raw: &str) -> Option<Stream> {
         return ctx
             .state
             .db
-            .with(move |mut conn| async move {
-                if let Some(cat) = cat_dao::find_by_name(&mut conn, id_user, &name).await? {
+            .with(move |conn| async move {
+                if let Some(cat) = cat_dao::find_by_name(&conn, id_user, &name).await? {
                     return Ok(Some(Stream::Category(cat.id)));
                 }
-                Ok(tag_dao::find_by_name(&mut conn, id_user, &name)
+                Ok(tag_dao::find_by_name(&conn, id_user, &name)
                     .await?
                     .map(|tag| Stream::Label(tag.id)))
             })
@@ -276,7 +276,7 @@ async fn page(
     let mut rows = ctx
         .state
         .db
-        .with(move |mut conn| async move { list(&mut conn, &query).await })
+        .with(move |conn| async move { list(&conn, &query).await })
         .await?;
     if compensated && !rows.is_empty() {
         // The bound is inclusive, so the first row is the last row of the previous page.
@@ -301,10 +301,10 @@ async fn enrich(
     let (feeds, categories, labels) = ctx
         .state
         .db
-        .with(move |mut conn| async move {
-            let feeds = feed_dao::list(&mut conn, id_user).await?;
-            let categories = cat_dao::list(&mut conn, id_user).await?;
-            let labels = tag_dao::labels_for_entries(&mut conn, &ids).await?;
+        .with(move |conn| async move {
+            let feeds = feed_dao::list(&conn, id_user).await?;
+            let categories = cat_dao::list(&conn, id_user).await?;
+            let labels = tag_dao::labels_for_entries(&conn, &ids).await?;
             Ok((feeds, categories, labels))
         })
         .await?;
@@ -407,7 +407,7 @@ pub async fn items_contents(ctx: Ctx<'_>) -> Response {
     let rows = match ctx
         .state
         .db
-        .with(move |mut conn| async move { entry_dao::list_by_ids(&mut conn, id_user, &ids).await })
+        .with(move |conn| async move { entry_dao::list_by_ids(&conn, id_user, &ids).await })
         .await
     {
         Ok(mut rows) => {
@@ -439,9 +439,9 @@ pub async fn tag_list(ctx: Ctx<'_>) -> Response {
     let (categories, tags) = match ctx
         .state
         .db
-        .with(move |mut conn| async move {
-            let categories = cat_dao::list(&mut conn, id_user).await?;
-            let tags = tag_dao::list_with_counts(&mut conn, id_user).await?;
+        .with(move |conn| async move {
+            let categories = cat_dao::list(&conn, id_user).await?;
+            let tags = tag_dao::list_with_counts(&conn, id_user).await?;
             Ok((categories, tags))
         })
         .await
@@ -480,9 +480,9 @@ pub async fn subscription_list(ctx: Ctx<'_>) -> Response {
     let (feeds, categories) = match ctx
         .state
         .db
-        .with(move |mut conn| async move {
-            let feeds = feed_dao::list(&mut conn, id_user).await?;
-            let categories = cat_dao::list(&mut conn, id_user).await?;
+        .with(move |conn| async move {
+            let feeds = feed_dao::list(&conn, id_user).await?;
+            let categories = cat_dao::list(&conn, id_user).await?;
             Ok((feeds, categories))
         })
         .await
@@ -557,11 +557,11 @@ pub async fn unread_count(ctx: Ctx<'_>) -> Response {
     let (feeds, tags, newest_feeds, newest_tags) = match ctx
         .state
         .db
-        .with(move |mut conn| async move {
-            let feeds = feed_dao::list(&mut conn, id_user).await?;
-            let tags = tag_dao::list_with_counts(&mut conn, id_user).await?;
-            let newest_feeds = entry_dao::newest_item_per_feed(&mut conn, id_user).await?;
-            let newest_tags = tag_dao::newest_item_per_tag(&mut conn, id_user).await?;
+        .with(move |conn| async move {
+            let feeds = feed_dao::list(&conn, id_user).await?;
+            let tags = tag_dao::list_with_counts(&conn, id_user).await?;
+            let newest_feeds = entry_dao::newest_item_per_feed(&conn, id_user).await?;
+            let newest_tags = tag_dao::newest_item_per_tag(&conn, id_user).await?;
             Ok((feeds, tags, newest_feeds, newest_tags))
         })
         .await

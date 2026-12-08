@@ -5,10 +5,10 @@
 //! search and keyset pagination — is a separate builder module, because it is the most intricate
 //! SQL in the crate and deserves to be tested as a pure function.
 
+use turso::Connection;
+use crate::db::query::{QueryBuilder, Row, query, query_as, query_scalar};
 use std::collections::HashMap;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row as _, Sqlite, SqliteConnection};
 
 use crate::db::dao::meta;
 use crate::db::dao::row_attributes;
@@ -32,7 +32,7 @@ pub fn columns_aliased(alias: &str) -> String {
         .join(", ")
 }
 
-pub(in crate::db::dao) fn from_row(row: SqliteRow) -> std::result::Result<Entry, sqlx::Error> {
+pub(in crate::db::dao) fn from_row(row: &Row) -> Result<Entry> {
     let id_raw: i64 = row.try_get("id")?;
     let author: String = row.try_get("author")?;
     let hash_blob: Option<Vec<u8>> = row.try_get("hash")?;
@@ -57,58 +57,58 @@ pub(in crate::db::dao) fn from_row(row: SqliteRow) -> std::result::Result<Entry,
         is_read: is_read != 0,
         is_favorite: is_favorite != 0,
         tags: Entry::tags_from_db(&tags),
-        attributes: row_attributes(&row, "attributes")?,
+        attributes: row_attributes(row, "attributes")?,
     })
 }
 
 // --- reads -----------------------------------------------------------------
 
 pub async fn find_by_id(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id: EntryId,
     id_user: i64,
 ) -> Result<Option<Entry>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM entry WHERE id = ")
         .push_bind(id.micros())
         .push(" AND id_user = ")
         .push_bind(id_user);
-    Ok(builder
+    builder
         .build()
         .try_map(from_row)
-        .fetch_optional(&mut *conn)
-        .await?)
+        .fetch_optional(conn)
+        .await
 }
 
 pub async fn find_by_guid(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     guid: &str,
 ) -> Result<Option<Entry>> {
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut builder = QueryBuilder::new("SELECT ");
     builder
         .push(COLUMNS)
         .push(" FROM entry WHERE id_feed = ")
         .push_bind(id_feed)
         .push(" AND guid = ")
         .push_bind(guid);
-    Ok(builder
+    builder
         .build()
         .try_map(from_row)
-        .fetch_optional(&mut *conn)
-        .await?)
+        .fetch_optional(conn)
+        .await
 }
 
 pub async fn list_by_ids(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     ids: &[EntryId],
 ) -> Result<Vec<Entry>> {
     let mut out = Vec::with_capacity(ids.len());
     for chunk in chunks(ids, 1) {
-        let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+        let mut builder = QueryBuilder::new("SELECT ");
         builder.push(COLUMNS).push(" FROM entry WHERE id_user = ");
         builder.push_bind(id_user).push(" AND id ");
         push_in_list(&mut builder, chunk.iter().map(|id| id.micros()));
@@ -117,7 +117,7 @@ pub async fn list_by_ids(
             builder
                 .build()
                 .try_map(from_row)
-                .fetch_all(&mut *conn)
+                .fetch_all(conn)
                 .await?,
         );
     }
@@ -130,24 +130,24 @@ pub async fn list_by_ids(
 /// "have I seen this article?" and "has its content changed?", which is what the reconcile loop
 /// needs to decide between insert, update and ignore.
 pub async fn list_hashes_for_guids(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     guids: &[String],
 ) -> Result<HashMap<String, [u8; 16]>> {
     let mut out = HashMap::with_capacity(guids.len());
     for chunk in chunks(guids, 1) {
         let mut builder =
-            QueryBuilder::<Sqlite>::new("SELECT guid, hash FROM entry WHERE id_feed = ");
+            QueryBuilder::new("SELECT guid, hash FROM entry WHERE id_feed = ");
         builder.push_bind(id_feed).push(" AND guid ");
         push_in_list(&mut builder, chunk.iter().map(String::as_str));
         let rows = builder
             .build()
             .try_map(
-                |row: SqliteRow| -> std::result::Result<(String, Option<Vec<u8>>), sqlx::Error> {
+                |row: &Row| -> Result<(String, Option<Vec<u8>>)> {
                     Ok((row.try_get("guid")?, row.try_get("hash")?))
                 },
             )
-            .fetch_all(&mut *conn)
+            .fetch_all(conn)
             .await?;
         for (guid, hash) in rows {
             // A NULL or wrong-length hash is treated as "unknown", so the reconcile loop will
@@ -166,19 +166,19 @@ pub async fn list_hashes_for_guids(
 /// What a refresh needs to attach labels after the commit: the filter rules are evaluated over
 /// articles that have no id yet, and the link table cannot be written until they do.
 pub async fn ids_for_guids(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     guids: &[String],
 ) -> Result<HashMap<String, i64>> {
     let mut out = HashMap::with_capacity(guids.len());
     for chunk in chunks(guids, 1) {
         let mut builder =
-            QueryBuilder::<Sqlite>::new("SELECT guid, id FROM entry WHERE id_feed = ");
+            QueryBuilder::new("SELECT guid, id FROM entry WHERE id_feed = ");
         builder.push_bind(id_feed).push(" AND guid ");
         push_in_list(&mut builder, chunk.iter().map(String::as_str));
         let rows = builder
             .build_query_as::<(String, i64)>()
-            .fetch_all(&mut *conn)
+            .fetch_all(conn)
             .await?;
         out.extend(rows);
     }
@@ -191,44 +191,42 @@ pub async fn ids_for_guids(
 /// `COALESCE`: `mark_updated_article_unread` is the one policy that clears it, and expressing
 /// "write 0" through a `COALESCE(?x, x)` that reads `None` as "leave alone" is not possible.
 pub async fn mark_unread_by_guids(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     guids: &[String],
 ) -> Result<usize> {
     let mut total = 0;
     for chunk in chunks(guids, 1) {
         let mut builder =
-            QueryBuilder::<Sqlite>::new("UPDATE entry SET is_read = 0 WHERE id_feed = ");
+            QueryBuilder::new("UPDATE entry SET is_read = 0 WHERE id_feed = ");
         builder.push_bind(id_feed).push(" AND guid ");
         push_in_list(&mut builder, chunk.iter().map(String::as_str));
-        total += builder.build().execute(&mut *conn).await?.rows_affected();
+        total += builder.build().execute(conn).await?;
     }
     Ok(total as usize)
 }
 
 /// The most recent N titles in a feed, for `read_when_same_title_in_feed`.
 pub async fn list_recent_titles(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     limit: usize,
 ) -> Result<Vec<String>> {
-    Ok(
-        sqlx::query_scalar("SELECT title FROM entry WHERE id_feed = ?1 ORDER BY id DESC LIMIT ?2")
+    query_scalar("SELECT title FROM entry WHERE id_feed = ?1 ORDER BY id DESC LIMIT ?2")
             .bind(id_feed)
             .bind(limit as i64)
-            .fetch_all(&mut *conn)
-            .await?,
-    )
+            .fetch_all(conn)
+            .await
 }
 
 /// The most recent N titles across a folder's feeds, for `read_when_same_title_in_category`.
 pub async fn list_recent_titles_in_category(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     id_category: i64,
     limit: usize,
 ) -> Result<Vec<String>> {
-    Ok(sqlx::query_scalar(
+    query_scalar(
         "SELECT e.title FROM entry e
          INNER JOIN feed f ON f.id = e.id_feed
          WHERE e.id_user = ?1 AND f.category = ?2
@@ -237,18 +235,18 @@ pub async fn list_recent_titles_in_category(
     .bind(id_user)
     .bind(id_category)
     .bind(limit as i64)
-    .fetch_all(&mut *conn)
-    .await?)
+    .fetch_all(conn)
+    .await
 }
 
 /// The most recent N guids across a folder's feeds, for `read_when_same_guid_in_category`.
 pub async fn list_recent_guids_in_category(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     id_category: i64,
     limit: usize,
 ) -> Result<Vec<String>> {
-    Ok(sqlx::query_scalar(
+    query_scalar(
         "SELECT e.guid FROM entry e
          INNER JOIN feed f ON f.id = e.id_feed
          WHERE e.id_user = ?1 AND f.category = ?2
@@ -257,8 +255,8 @@ pub async fn list_recent_guids_in_category(
     .bind(id_user)
     .bind(id_category)
     .bind(limit as i64)
-    .fetch_all(&mut *conn)
-    .await?)
+    .fetch_all(conn)
+    .await
 }
 
 // --- staging and commit ----------------------------------------------------
@@ -268,9 +266,9 @@ pub async fn list_recent_guids_in_category(
 /// `INSERT OR IGNORE` because the same guid can appear twice in one refresh (a feed repeating an
 /// item, or two feeds in one batch) and `UNIQUE(id_feed, guid)` makes the second a no-op rather
 /// than an error.
-pub async fn stage(conn: &mut SqliteConnection, entry: &Entry) -> Result<bool> {
+pub async fn stage(conn: &Connection, entry: &Entry) -> Result<bool> {
     let folded = entry.folded();
-    let inserted = sqlx::query(
+    let inserted = query(
         "INSERT OR IGNORE INTO entrytmp
              (id, id_user, guid, title, author, content, link, date, lastSeen, hash,
               is_read, is_favorite, id_feed, tags, attributes,
@@ -297,19 +295,17 @@ pub async fn stage(conn: &mut SqliteConnection, entry: &Entry) -> Result<bool> {
     .bind(folded.author)
     .bind(folded.link)
     .bind(folded.tags)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected();
+    ;
     Ok(inserted > 0)
 }
 
-pub async fn count_staged(conn: &mut SqliteConnection, id_user: i64) -> Result<i64> {
-    Ok(
-        sqlx::query_scalar("SELECT COUNT(*) FROM entrytmp WHERE id_user = ?1")
+pub async fn count_staged(conn: &Connection, id_user: i64) -> Result<i64> {
+    query_scalar("SELECT COUNT(*) FROM entrytmp WHERE id_user = ?1")
             .bind(id_user)
-            .fetch_one(&mut *conn)
-            .await?,
-    )
+            .fetch_one(conn)
+            .await
 }
 
 /// Moves a user's staged articles into `entry` with ids from the global allocator.
@@ -320,7 +316,7 @@ pub async fn count_staged(conn: &mut SqliteConnection, id_user: i64) -> Result<i
 ///
 /// Must be called inside [`crate::db::Db::with_writer`]: it reads and writes the id sequence, and
 /// two concurrent callers would hand out the same range.
-pub async fn commit_staged(conn: &mut SqliteConnection, id_user: i64) -> Result<usize> {
+pub async fn commit_staged(conn: &Connection, id_user: i64) -> Result<usize> {
     let staged = count_staged(conn, id_user).await?;
     if staged == 0 {
         return Ok(0);
@@ -330,7 +326,7 @@ pub async fn commit_staged(conn: &mut SqliteConnection, id_user: i64) -> Result<
     // `INSERT OR IGNORE` is the last line of defence against a duplicate `(id_feed, guid)` that
     // slipped past staging — for example an article that arrived via a WebSub push while a pull
     // refresh was in flight.
-    let inserted = sqlx::query(
+    query(
         "INSERT OR IGNORE INTO entry
              (id, id_user, guid, title, author, content, link, date, lastSeen, hash,
               is_read, is_favorite, id_feed, tags, attributes,
@@ -344,24 +340,32 @@ pub async fn commit_staged(conn: &mut SqliteConnection, id_user: i64) -> Result<
     )
     .bind(id_user)
     .bind(first_id)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
+    .execute(conn)
+    .await?;
 
-    sqlx::query("DELETE FROM entrytmp WHERE id_user = ?1")
+    // turso's affected-row count over-counts this INSERT…SELECT (the window function's steps leak
+    // into it), so the truth is counted over the id range the allocator just reserved.
+    let inserted: i64 = query_scalar(
+        "SELECT COUNT(*) FROM entry WHERE id >= ?1 AND id < ?2",
+    )
+    .bind(first_id)
+    .bind(first_id + staged)
+    .fetch_one(conn)
+    .await?;
+    query("DELETE FROM entrytmp WHERE id_user = ?1")
         .bind(id_user)
-        .execute(&mut *conn)
+        .execute(conn)
         .await?;
     Ok(inserted as usize)
 }
 
 /// Discards a user's staged rows, for a refresh that aborted before committing.
-pub async fn discard_staged(conn: &mut SqliteConnection, id_user: i64) -> Result<usize> {
-    Ok(sqlx::query("DELETE FROM entrytmp WHERE id_user = ?1")
+pub async fn discard_staged(conn: &Connection, id_user: i64) -> Result<usize> {
+    Ok(query("DELETE FROM entrytmp WHERE id_user = ?1")
         .bind(id_user)
-        .execute(&mut *conn)
+        .execute(conn)
         .await?
-        .rows_affected() as usize)
+         as usize)
 }
 
 // --- reconciliation --------------------------------------------------------
@@ -372,9 +376,9 @@ pub async fn discard_staged(conn: &mut SqliteConnection, id_user: i64) -> Result
 /// starred state would be orphaned. `is_read` and `is_favorite` are only written when the caller
 /// supplied a value, so an upstream edit does not silently clear either — FreshRSS uses
 /// `COALESCE(:x, x)` for exactly this reason.
-pub async fn update_existing(conn: &mut SqliteConnection, entry: &Entry) -> Result<bool> {
+pub async fn update_existing(conn: &Connection, entry: &Entry) -> Result<bool> {
     let folded = entry.folded();
-    let updated = sqlx::query(
+    let updated = query(
         "UPDATE entry SET
              title = ?3,
              author = ?4,
@@ -416,9 +420,9 @@ pub async fn update_existing(conn: &mut SqliteConnection, entry: &Entry) -> Resu
     .bind(folded.author)
     .bind(folded.link)
     .bind(folded.tags)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected();
+    ;
     Ok(updated > 0)
 }
 
@@ -428,19 +432,19 @@ pub async fn update_existing(conn: &mut SqliteConnection, entry: &Entry) -> Resu
 /// rewriting the whole row for that would drag the content, the folded columns and the hash along,
 /// making the next refresh see an edit that upstream never made.
 pub async fn update_attributes(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id: i64,
     id_user: i64,
     attributes: &Attributes,
 ) -> Result<bool> {
     Ok(
-        sqlx::query("UPDATE entry SET attributes = ?3 WHERE id = ?1 AND id_user = ?2")
+        query("UPDATE entry SET attributes = ?3 WHERE id = ?1 AND id_user = ?2")
             .bind(id)
             .bind(id_user)
             .bind(attributes.to_db())
-            .execute(&mut *conn)
+            .execute(conn)
             .await?
-            .rows_affected()
+            
             > 0,
     )
 }
@@ -451,21 +455,21 @@ pub async fn update_attributes(
 /// eventually ages out, while one that is still published keeps sliding forward. Articles are
 /// never deleted just because they vanished from the feed.
 pub async fn update_last_seen(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     guids: &[String],
     mtime: i64,
 ) -> Result<usize> {
     let mut total = 0;
     for chunk in chunks(guids, 2) {
-        let mut builder = QueryBuilder::<Sqlite>::new("UPDATE entry SET lastSeen = ");
+        let mut builder = QueryBuilder::new("UPDATE entry SET lastSeen = ");
         builder
             .push_bind(mtime)
             .push(" WHERE id_feed = ")
             .push_bind(id_feed)
             .push(" AND guid ");
         push_in_list(&mut builder, chunk.iter().map(String::as_str));
-        total += builder.build().execute(&mut *conn).await?.rows_affected() as usize;
+        total += builder.build().execute(conn).await? as usize;
     }
     Ok(total)
 }
@@ -476,20 +480,20 @@ pub async fn update_last_seen(
 /// seen at the previous refresh is advanced. Without this, a feed that rarely changes would have
 /// its whole backlog age out on the retention schedule even though it is perfectly healthy.
 pub async fn update_last_seen_unchanged(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     mtime: i64,
 ) -> Result<usize> {
-    Ok(sqlx::query(
+    Ok(query(
         "UPDATE entry SET lastSeen = ?2
          WHERE id_feed = ?1
            AND lastSeen >= (SELECT lastUpdate FROM feed f WHERE f.id = ?1)",
     )
     .bind(id_feed)
     .bind(mtime)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected() as usize)
+     as usize)
 }
 
 // --- point mutations -------------------------------------------------------
@@ -500,7 +504,7 @@ pub async fn update_last_seen_unchanged(
 /// that was already read — the column means "when the user last acted", not "when the last request
 /// mentioned it".
 pub async fn mark_read(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     ids: &[EntryId],
     read: bool,
@@ -511,7 +515,7 @@ pub async fn mark_read(
     for chunk in chunks(ids, 4) {
         // The flag appears twice, in the `SET` and in the "only rows that differ" guard, and an
         // anonymous placeholder is bound once per occurrence, so it is pushed twice.
-        let mut builder = QueryBuilder::<Sqlite>::new("UPDATE entry SET is_read = ");
+        let mut builder = QueryBuilder::new("UPDATE entry SET is_read = ");
         builder
             .push_bind(flag)
             .push(", lastUserModified = ")
@@ -522,13 +526,13 @@ pub async fn mark_read(
             .push_bind(flag)
             .push(" AND id ");
         push_in_list(&mut builder, chunk.iter().map(|id| id.micros()));
-        total += builder.build().execute(&mut *conn).await?.rows_affected() as usize;
+        total += builder.build().execute(conn).await? as usize;
     }
     Ok(total)
 }
 
 pub async fn mark_favorite(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     ids: &[EntryId],
     favorite: bool,
@@ -537,7 +541,7 @@ pub async fn mark_favorite(
     let now = now_unix();
     let mut total = 0;
     for chunk in chunks(ids, 4) {
-        let mut builder = QueryBuilder::<Sqlite>::new("UPDATE entry SET is_favorite = ");
+        let mut builder = QueryBuilder::new("UPDATE entry SET is_favorite = ");
         builder
             .push_bind(flag)
             .push(", lastUserModified = ")
@@ -548,7 +552,7 @@ pub async fn mark_favorite(
             .push_bind(flag)
             .push(" AND id ");
         push_in_list(&mut builder, chunk.iter().map(|id| id.micros()));
-        total += builder.build().execute(&mut *conn).await?.rows_affected() as usize;
+        total += builder.build().execute(conn).await? as usize;
     }
     Ok(total)
 }
@@ -559,19 +563,19 @@ pub async fn mark_favorite(
 /// recomputing the caller's whole subscription list would turn a two-article mark-read into work
 /// proportional to the sidebar.
 pub async fn feed_ids_for(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     ids: &[EntryId],
 ) -> Result<Vec<i64>> {
     let mut out = Vec::new();
     for chunk in chunks(ids, 8) {
         let mut builder =
-            QueryBuilder::<Sqlite>::new("SELECT DISTINCT id_feed FROM entry WHERE id_user = ");
+            QueryBuilder::new("SELECT DISTINCT id_feed FROM entry WHERE id_user = ");
         builder.push_bind(id_user).push(" AND id ");
         push_in_list(&mut builder, chunk.iter().map(|id| id.micros()));
         let rows = builder
             .build_query_scalar::<i64>()
-            .fetch_all(&mut *conn)
+            .fetch_all(conn)
             .await?;
         out.extend(rows);
     }
@@ -585,31 +589,31 @@ pub async fn feed_ids_for(
 /// The `id <= ?` bound is what makes "mark all as read" mean "everything I had loaded", not
 /// "everything including the articles that arrived while I was reading".
 pub async fn mark_read_feed(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     id_max: EntryId,
     now: i64,
 ) -> Result<usize> {
-    Ok(sqlx::query(
+    Ok(query(
         "UPDATE entry SET is_read = 1, lastUserModified = ?3
          WHERE id_feed = ?1 AND is_read = 0 AND id <= ?2",
     )
     .bind(id_feed)
     .bind(id_max.micros())
     .bind(now)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected() as usize)
+     as usize)
 }
 
 pub async fn mark_read_category(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     id_category: i64,
     id_max: EntryId,
     now: i64,
 ) -> Result<usize> {
-    Ok(sqlx::query(
+    Ok(query(
         "UPDATE entry SET is_read = 1, lastUserModified = ?4
          WHERE id_user = ?1 AND is_read = 0 AND id <= ?3
            AND id_feed IN (SELECT f.id FROM feed f WHERE f.category = ?2)",
@@ -618,27 +622,27 @@ pub async fn mark_read_category(
     .bind(id_category)
     .bind(id_max.micros())
     .bind(now)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected() as usize)
+     as usize)
 }
 
 pub async fn mark_read_all(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
     id_max: EntryId,
     now: i64,
 ) -> Result<usize> {
-    Ok(sqlx::query(
+    Ok(query(
         "UPDATE entry SET is_read = 1, lastUserModified = ?3
          WHERE id_user = ?1 AND is_read = 0 AND id <= ?2",
     )
     .bind(id_user)
     .bind(id_max.micros())
     .bind(now)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected() as usize)
+     as usize)
 }
 
 // --- aggregates ------------------------------------------------------------
@@ -648,23 +652,33 @@ pub async fn mark_read_all(
 /// The three aggregates are aliased so they can be read by name: `COUNT(*)` has no column name of
 /// its own, and a positional read of a wide select is exactly the bug the rest of this module
 /// avoids.
-pub async fn count_states(conn: &mut SqliteConnection, id_user: i64) -> Result<CountStates> {
-    Ok(sqlx::query_as(
+pub async fn count_states(conn: &Connection, id_user: i64) -> Result<CountStates> {
+    query_as(
         "SELECT COUNT(*) AS total,
                 COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread,
                 COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0) AS starred
          FROM entry WHERE id_user = ?1",
     )
     .bind(id_user)
-    .fetch_one(&mut *conn)
-    .await?)
+    .fetch_one(conn)
+    .await
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CountStates {
     pub total: i64,
     pub unread: i64,
     pub starred: i64,
+}
+
+impl crate::db::query::FromRow for CountStates {
+    fn from_row(row: &crate::db::query::Row) -> crate::error::Result<Self> {
+        Ok(Self {
+            total: row.try_get("total")?,
+            unread: row.try_get("unread")?,
+            starred: row.try_get("starred")?,
+        })
+    }
 }
 
 impl CountStates {
@@ -674,42 +688,40 @@ impl CountStates {
 }
 
 /// The newest article id for a user, used as the default `id_max` snapshot fence.
-pub async fn max_id(conn: &mut SqliteConnection, id_user: i64) -> Result<Option<EntryId>> {
-    let raw: Option<i64> = sqlx::query_scalar("SELECT MAX(id) FROM entry WHERE id_user = ?1")
+pub async fn max_id(conn: &Connection, id_user: i64) -> Result<Option<EntryId>> {
+    let raw: Option<i64> = query_scalar("SELECT MAX(id) FROM entry WHERE id_user = ?1")
         .bind(id_user)
-        .fetch_one(&mut *conn)
+        .fetch_one(conn)
         .await?;
     Ok(raw.map(EntryId::from_micros))
 }
 
 /// The publication time of the newest article, for the "last updated" display.
-pub async fn newest_article_date(conn: &mut SqliteConnection, id_user: i64) -> Result<Option<i64>> {
-    Ok(
-        sqlx::query_scalar("SELECT MAX(date) FROM entry WHERE id_user = ?1")
+pub async fn newest_article_date(conn: &Connection, id_user: i64) -> Result<Option<i64>> {
+    query_scalar("SELECT MAX(date) FROM entry WHERE id_user = ?1")
             .bind(id_user)
-            .fetch_one(&mut *conn)
-            .await?,
-    )
+            .fetch_one(conn)
+            .await
 }
 
 /// Deletes every article a user owns. Used by account deletion and by tests.
-pub async fn delete_all_for_user(conn: &mut SqliteConnection, id_user: i64) -> Result<usize> {
-    Ok(sqlx::query("DELETE FROM entry WHERE id_user = ?1")
+pub async fn delete_all_for_user(conn: &Connection, id_user: i64) -> Result<usize> {
+    Ok(query("DELETE FROM entry WHERE id_user = ?1")
         .bind(id_user)
-        .execute(&mut *conn)
+        .execute(conn)
         .await?
-        .rows_affected() as usize)
+         as usize)
 }
 
 /// The newest entry id per feed, for the compat API's `newestItemTimestampUsec`.
 pub async fn newest_item_per_feed(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_user: i64,
 ) -> Result<std::collections::HashMap<i64, i64>> {
     let rows: Vec<(i64, i64)> =
-        sqlx::query_as("SELECT id_feed, MAX(id) FROM entry WHERE id_user = ?1 GROUP BY id_feed")
+        query_as("SELECT id_feed, MAX(id) FROM entry WHERE id_user = ?1 GROUP BY id_feed")
             .bind(id_user)
-            .fetch_all(&mut *conn)
+            .fetch_all(conn)
             .await?;
     Ok(rows.into_iter().collect())
 }

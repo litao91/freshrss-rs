@@ -40,11 +40,17 @@
 //! `id_min`/`id_max` are a different thing and stay inclusive: they bound the *snapshot*, so an article
 //! ingested while the reader scrolls cannot shift the pages underneath them.
 
+use turso::Connection;
+use crate::db::query::{QueryBuilder, Row};
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{
-    Either, QueryBuilder, Row as _, Sqlite, SqliteConnection, TypeInfo as _, ValueRef as _,
-};
+use turso::Value;
+
+/// A cursor boundary value: a number or text, mirroring the column's declared type.
+#[derive(Debug, Clone, PartialEq)]
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
 
 use freshrss_search::ast::Expr;
 use freshrss_search::sql::{compile, Fragment, Param, SqlCtx};
@@ -180,7 +186,7 @@ impl Default for EntryQuery {
 }
 
 /// A compiled statement: the SQL text and the values to bind, in the order the text names them.
-pub type Built = QueryBuilder<'static, Sqlite>;
+pub type Built = QueryBuilder;
 
 /// Which of the optional `WHERE` groups to emit.
 ///
@@ -212,12 +218,12 @@ const FOR_UNREAD_COUNT: Include = Include {
 /// what makes an anonymous `?` safe here: sqlx's SQLite driver binds one by counting the anonymous
 /// placeholders before it, which only lines up with the value list if the two grow together.
 struct Conditions<'a> {
-    builder: &'a mut QueryBuilder<'static, Sqlite>,
+    builder: &'a mut QueryBuilder,
     started: bool,
 }
 
 impl<'a> Conditions<'a> {
-    fn and(&mut self) -> &mut QueryBuilder<'static, Sqlite> {
+    fn and(&mut self) -> &mut QueryBuilder {
         if self.started {
             self.builder.push(" AND ");
         }
@@ -236,7 +242,7 @@ struct Rung {
 
 impl Rung {
     /// Pushes `expr <sign> ?` and binds the boundary value beside it.
-    fn push(&self, sign: &str, builder: &mut QueryBuilder<'static, Sqlite>) {
+    fn push(&self, sign: &str, builder: &mut QueryBuilder) {
         builder.push(format_args!("{} {sign} ", self.expr));
         match &self.value {
             Either::Left(v) => {
@@ -289,7 +295,7 @@ impl EntryQuery {
 
     /// The inner id-select, with `LIMIT` bound as the last parameter.
     pub fn build_ids(&self) -> Result<Built> {
-        let mut builder = QueryBuilder::<Sqlite>::new("");
+        let mut builder = QueryBuilder::new("");
         self.push_ids(&mut builder)?;
         Ok(builder)
     }
@@ -300,7 +306,7 @@ impl EntryQuery {
     /// statement must be assembled by one builder: sqlx's SQLite driver binds an anonymous `?` by
     /// counting the anonymous placeholders before it, so values contributed by a second builder would
     /// be bound from the start of the list all over again.
-    fn push_ids(&self, builder: &mut QueryBuilder<'static, Sqlite>) -> Result<()> {
+    fn push_ids(&self, builder: &mut QueryBuilder) -> Result<()> {
         self.validate()?;
         let a = INNER;
 
@@ -354,7 +360,7 @@ impl EntryQuery {
     /// The outer late-row-lookup: full columns for the ids the inner select chose.
     pub fn build_rows(&self) -> Result<Built> {
         let a = OUTER;
-        let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+        let mut builder = QueryBuilder::new("SELECT ");
         builder
             .push(entry::columns_aliased(a.entry))
             .push(format_args!(" FROM entry {} INNER JOIN (", a.entry));
@@ -388,7 +394,7 @@ impl EntryQuery {
 
         // The scope can reference the feed's priority, and `ST` reaches labels through an EXISTS that
         // needs no join, so `feed` is the only table this statement always needs.
-        let mut builder = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM entry ");
+        let mut builder = QueryBuilder::new("SELECT COUNT(*) FROM entry ");
         builder.push(format_args!(
             "{ae} INNER JOIN feed {af} ON {af}.id = {ae}.id_feed ",
             ae = a.entry,
@@ -420,7 +426,7 @@ impl EntryQuery {
         &self,
         a: &Aliases,
         include: Include,
-        builder: &mut QueryBuilder<'static, Sqlite>,
+        builder: &mut QueryBuilder,
     ) -> Result<()> {
         let mut w = Conditions {
             builder,
@@ -662,7 +668,7 @@ fn secondary_expr(sort: SecondarySort, a: &Aliases) -> String {
 }
 
 /// Appends the `ORDER BY` clause, identical in shape for both statements.
-fn push_order_by(q: &EntryQuery, a: &Aliases, builder: &mut QueryBuilder<'static, Sqlite>) {
+fn push_order_by(q: &EntryQuery, a: &Aliases, builder: &mut QueryBuilder) {
     let order = q.order.as_str();
     builder.push(format_args!(" ORDER BY {} {order}", sort_expr(q.sort, a)));
     if q.sort == Sort::CategoryName {
@@ -698,7 +704,7 @@ fn push_order_by(q: &EntryQuery, a: &Aliases, builder: &mut QueryBuilder<'static
 /// What comes out is all-anonymous, which the whole statement has to be: sqlx's SQLite driver binds an
 /// anonymous `?` by counting the anonymous placeholders before it, so numbering any one of them would
 /// take the rest of the values from the start of the list instead.
-fn push_fragment(builder: &mut QueryBuilder<'static, Sqlite>, fragment: &Fragment) {
+fn push_fragment(builder: &mut QueryBuilder, fragment: &Fragment) {
     debug_assert_eq!(
         fragment.sql.matches('?').count(),
         fragment.params.len(),
@@ -734,7 +740,7 @@ fn push_fragment(builder: &mut QueryBuilder<'static, Sqlite>, fragment: &Fragmen
 /// Building it needs the boundary row's sort values, so they are read back with the same expressions the
 /// `ORDER BY` uses — one row, by primary key.
 pub async fn cursor_after(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     q: &EntryQuery,
     id: EntryId,
 ) -> Result<Cursor> {
@@ -758,7 +764,7 @@ pub async fn cursor_after(
         ));
     }
 
-    let mut builder = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut builder = QueryBuilder::new("SELECT ");
     {
         let mut columns = builder.separated(", ");
         for (expr, _) in &selects {
@@ -783,7 +789,7 @@ pub async fn cursor_after(
     builder.push_bind(id.micros());
 
     let numeric: Vec<bool> = selects.iter().map(|(_, n)| *n).collect();
-    let row = builder.build().fetch_one(&mut *conn).await?;
+    let row = builder.build().fetch_one(conn).await?;
 
     let mut values = Vec::with_capacity(numeric.len());
     for (i, is_numeric) in numeric.iter().enumerate() {
@@ -799,40 +805,35 @@ pub async fn cursor_after(
 /// bind would resume from the wrong end of the list. A NULL or a blob has no usable ordering value
 /// at all, so it comes back as the empty string: the ladder then compares it as less than
 /// everything, which is where SQLite's own `ORDER BY` puts it.
-fn boundary(row: &SqliteRow, index: usize, numeric: bool) -> Result<CursorValue> {
-    let raw = row.try_get_raw(index)?;
-    let info = raw.type_info();
-    if info.is_null() {
-        return Ok(CursorValue::Text(String::new()));
-    }
-    Ok(match info.name() {
-        "INTEGER" if numeric => CursorValue::Int(row.try_get(index)?),
-        "INTEGER" => CursorValue::Text(row.try_get::<i64, _>(index)?.to_string()),
-        "REAL" => CursorValue::Text(row.try_get::<f64, _>(index)?.to_string()),
-        "BLOB" => CursorValue::Text(String::new()),
-        _ => CursorValue::Text(row.try_get(index)?),
+fn boundary(row: &Row, index: usize, numeric: bool) -> Result<CursorValue> {
+    Ok(match row.value_idx(index)? {
+        Value::Null | Value::Blob(_) => CursorValue::Text(String::new()),
+        Value::Integer(i) if numeric => CursorValue::Int(i),
+        Value::Integer(i) => CursorValue::Text(i.to_string()),
+        Value::Real(f) => CursorValue::Text(f.to_string()),
+        Value::Text(t) => CursorValue::Text(t),
     })
 }
 
 /// Runs the listing and reads the rows.
-pub async fn list(conn: &mut SqliteConnection, q: &EntryQuery) -> Result<Vec<Entry>> {
+pub async fn list(conn: &Connection, q: &EntryQuery) -> Result<Vec<Entry>> {
     let mut builder = q.build_rows()?;
-    Ok(builder
+    builder
         .build()
         .try_map(entry::from_row)
-        .fetch_all(&mut *conn)
-        .await?)
+        .fetch_all(conn)
+        .await
 }
 
 /// How many unread articles the same scope, fences and search admit.
-pub async fn count_unread(conn: &mut SqliteConnection, q: &EntryQuery) -> Result<i64> {
+pub async fn count_unread(conn: &Connection, q: &EntryQuery) -> Result<i64> {
     let mut builder = q.build_unread_count()?;
-    Ok(builder
+    builder
         .build()
         // The statement selects one unnamed `COUNT(*)`, so there is no column name to read it by.
-        .try_map(|row: SqliteRow| row.try_get::<i64, _>(0))
-        .fetch_one(&mut *conn)
-        .await?)
+        .try_map(|row: &Row| row.try_get_idx::<i64>(0))
+        .fetch_one(conn)
+        .await
 }
 
 #[cfg(test)]

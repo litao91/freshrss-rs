@@ -32,9 +32,9 @@ use crate::error::Result;
 /// invalid enough to refuse to export it.
 pub async fn opml(db: &Db, id_user: i64) -> Result<Opml> {
     let outlines = db
-        .with(move |mut conn| async move {
-            let categories = cat_dao::list(&mut conn, id_user).await?;
-            let feeds = feed_dao::list(&mut conn, id_user).await?;
+        .with(move |conn| async move {
+            let categories = cat_dao::list(&conn, id_user).await?;
+            let feeds = feed_dao::list(&conn, id_user).await?;
 
             // Bucket feeds by folder. A feed whose folder was deleted has `category = None` and is
             // written at the top level, matching the sidebar's orphan list.
@@ -150,9 +150,9 @@ mod tests {
     use super::*;
 
     async fn user(db: &Db) -> i64 {
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             user_dao::insert(
-                &mut conn,
+                &conn,
                 &user_dao::NewUser {
                     username: "alice",
                     email: None,
@@ -168,10 +168,10 @@ mod tests {
 
     async fn folder(db: &Db, id_user: i64, name: &str) -> i64 {
         let name = name.to_owned();
-        db.with(move |mut conn| async move {
-            let position = cat_dao::next_position(&mut conn, id_user).await?;
+        db.with(move |conn| async move {
+            let position = cat_dao::next_position(&conn, id_user).await?;
             cat_dao::insert(
-                &mut conn,
+                &conn,
                 &cat_dao::NewCategory {
                     id_user,
                     name: &name,
@@ -188,9 +188,9 @@ mod tests {
 
     async fn insert(db: &Db, feed: &Feed) -> Feed {
         let feed = feed.clone();
-        db.with(move |mut conn| async move {
-            let id = feed_dao::insert(&mut conn, &feed).await?;
-            Ok(feed_dao::find_by_id(&mut conn, id, feed.id_user)
+        db.with(move |conn| async move {
+            let id = feed_dao::insert(&conn, &feed).await?;
+            Ok(feed_dao::find_by_id(&conn, id, feed.id_user)
                 .await?
                 .expect("re-read"))
         })

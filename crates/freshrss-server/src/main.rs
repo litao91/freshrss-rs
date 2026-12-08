@@ -92,7 +92,7 @@ async fn serve(config: AppConfig) -> Result<()> {
     // line the operator's first clue would be a login page that offers no sign-up and no account.
     if config.registration.mode == RegistrationMode::Closed {
         let accounts = db
-            .with(|mut conn| async move { user_dao::count(&mut conn).await })
+            .with(|conn| async move { user_dao::count(&conn).await })
             .await?;
         if accounts == 0 {
             tracing::warn!(

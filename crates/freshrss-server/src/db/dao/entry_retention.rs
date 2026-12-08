@@ -6,7 +6,9 @@
 //! the last refresh saw" clause is unconditional, so a feed that truncates its window to ten items
 //! cannot empty a reader's archive.
 
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use crate::db::query::{query, query_scalar};
+use crate::db::query::QueryBuilder;
+use turso::Connection;
 
 use crate::config::ArchivingOptions;
 use crate::error::Result;
@@ -22,12 +24,12 @@ use crate::error::Result;
 /// `now` is the refresh's instant, so the age bound is measured from the same second as everything
 /// else this refresh writes.
 pub async fn clean_old_entries(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     options: &ArchivingOptions,
     now: i64,
 ) -> Result<usize> {
-    let mut builder = QueryBuilder::<Sqlite>::new("DELETE FROM entry WHERE id_feed = ");
+    let mut builder = QueryBuilder::new("DELETE FROM entry WHERE id_feed = ");
     builder.push_bind(id_feed);
 
     if options.keep_favourites {
@@ -41,26 +43,33 @@ pub async fn clean_old_entries(
     }
     if options.keep_min.is_some_and(|n| n > 0) {
         // The `keep_min`-th most recently seen article's `lastSeen`, as a bound: everything seen
-        // strictly before it is old enough to consider. The nested select is PHP's workaround for
-        // MySQL's refusal to read the table it is deleting from; SQLite accepts it too.
-        builder.push(
-            " AND lastSeen < (SELECT lastSeen FROM (SELECT e2.lastSeen FROM entry e2 \
-             WHERE e2.id_feed = ",
-        );
-        builder
-            .push_bind(id_feed)
-            .push(" ORDER BY e2.lastSeen DESC LIMIT 1 OFFSET ");
-        builder
-            .push_bind(i64::from(options.keep_min.unwrap_or(0)))
-            .push("))");
+        // strictly before it is old enough to consider. Read here rather than as a subquery: turso
+        // does not parse LIMIT/OFFSET inside a scalar subquery.
+        let cutoff: Option<i64> = query_scalar(
+            "SELECT lastSeen FROM entry WHERE id_feed = ?1 ORDER BY lastSeen DESC LIMIT 1 OFFSET ?2",
+        )
+        .bind(id_feed)
+        .bind(i64::from(options.keep_min.unwrap_or(0)))
+        .fetch_optional(conn)
+        .await?;
+        match cutoff {
+            Some(cutoff) => builder.push(" AND lastSeen < ").push_bind(cutoff),
+            // Fewer rows than the bound: the subquery would be NULL and delete nothing.
+            None => builder.push(" AND 1=0"),
+        };
     }
     // Unconditional: whatever the most recent refresh still saw upstream stays, however old it is.
     // A feed that publishes once a year must not lose its only article to a three-month age bound.
-    builder.push(
-        " AND lastSeen < (SELECT maxlastseen FROM (SELECT MAX(e3.lastSeen) AS maxlastseen \
-         FROM entry e3 WHERE e3.id_feed = ",
-    );
-    builder.push_bind(id_feed).push("))");
+    // Likewise the newest `lastSeen`: a scalar aggregate subquery turso parses, but reading it
+    // here keeps both bounds in one place. No rows means nothing to delete anyway.
+    let newest: Option<i64> =
+        query_scalar("SELECT MAX(lastSeen) FROM entry WHERE id_feed = ?1")
+            .bind(id_feed)
+            .fetch_optional(conn)
+            .await?;
+    if let Some(newest) = newest {
+        builder.push(" AND lastSeen < ").push_bind(newest);
+    }
 
     builder.push(" AND (1=0");
     let mut bounded = false;
@@ -84,16 +93,18 @@ pub async fn clean_old_entries(
         }
     }
     if options.keep_max.is_some_and(|n| n > 0) {
-        builder.push(
-            " OR lastSeen <= (SELECT lastSeen FROM (SELECT e4.lastSeen FROM entry e4 \
-             WHERE e4.id_feed = ",
-        );
-        builder
-            .push_bind(id_feed)
-            .push(" ORDER BY e4.lastSeen DESC LIMIT 1 OFFSET ");
-        builder
-            .push_bind(i64::from(options.keep_max.unwrap_or(0)))
-            .push("))");
+        // Same shape as the keep_min bound, read here for the same parser reason. A NULL bound
+        // (fewer rows than keep_max) made this OR branch false, so skipping it is equivalent.
+        let cutoff: Option<i64> = query_scalar(
+            "SELECT lastSeen FROM entry WHERE id_feed = ?1 ORDER BY lastSeen DESC LIMIT 1 OFFSET ?2",
+        )
+        .bind(id_feed)
+        .bind(i64::from(options.keep_max.unwrap_or(0)))
+        .fetch_optional(conn)
+        .await?;
+        if let Some(cutoff) = cutoff {
+            builder.push(" OR lastSeen <= ").push_bind(cutoff);
+        }
         bounded = true;
     }
     builder.push(')');
@@ -101,7 +112,7 @@ pub async fn clean_old_entries(
     if !bounded {
         return Ok(0);
     }
-    Ok(builder.build().execute(&mut *conn).await?.rows_affected() as usize)
+    Ok(builder.build().execute(conn).await? as usize)
 }
 
 /// `now` minus `period`, via the same ISO-8601 parser the `date:` search operator uses.
@@ -120,19 +131,19 @@ fn age_cutoff(period: &str, now: i64) -> Option<i64> {
 /// `lastSeen` write and this statement land on either side of a second boundary, so an article that
 /// *was* upstream a moment ago is not read as gone.
 pub async fn mark_read_not_seen(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     now: i64,
 ) -> Result<usize> {
-    Ok(sqlx::query(
+    Ok(query(
         "UPDATE entry SET is_read = 1
          WHERE id_feed = ?1 AND is_read = 0 AND lastSeen + 10 < ?2",
     )
     .bind(id_feed)
     .bind(now)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected() as usize)
+     as usize)
 }
 
 /// Marks read all but the `keep` most recent unread articles of one feed.
@@ -140,11 +151,11 @@ pub async fn mark_read_not_seen(
 /// When the feed has fewer unread articles than `keep`, the offset subquery returns no row, the
 /// comparison is NULL, and nothing is marked — which is the whole point of the policy.
 pub async fn mark_read_max_unread(
-    conn: &mut SqliteConnection,
+    conn: &Connection,
     id_feed: i64,
     keep: usize,
 ) -> Result<usize> {
-    Ok(sqlx::query(
+    Ok(query(
         "UPDATE entry SET is_read = 1
          WHERE id_feed = ?1 AND is_read = 0
            AND id <= (SELECT id FROM (SELECT e2.id FROM entry e2
@@ -154,13 +165,14 @@ pub async fn mark_read_max_unread(
     .bind(id_feed)
     .bind(id_feed)
     .bind(keep as i64)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?
-    .rows_affected() as usize)
+     as usize)
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::db::query::query_scalar;
     use crate::db::dao::{entry as entry_dao, feed as feed_dao, tag as tag_dao, user as user_dao};
     use crate::db::support::db;
     use crate::db::Db;
@@ -178,9 +190,9 @@ mod tests {
     async fn seeded(count: usize) -> (Db, Feed) {
         let store = db().await;
         let (feed, id_user) = store
-            .with(|mut conn| async move {
+            .with(|conn| async move {
                 let id_user = user_dao::insert(
-                    &mut conn,
+                    &conn,
                     &user_dao::NewUser {
                         username: "alice",
                         email: None,
@@ -190,8 +202,8 @@ mod tests {
                 )
                 .await?;
                 let mut feed = Feed::new(id_user, "https://e.example/f", "Example");
-                feed.category = user_dao::default_category_id(&mut conn, id_user).await?;
-                feed.id = feed_dao::insert(&mut conn, &feed).await?;
+                feed.category = user_dao::default_category_id(&conn, id_user).await?;
+                feed.id = feed_dao::insert(&conn, &feed).await?;
                 Ok((feed, id_user))
             })
             .await
@@ -204,12 +216,12 @@ mod tests {
             entry.last_seen = NOW - (count as i64 - n as i64) * DAY;
             entry.is_read = true;
             store
-                .with(move |mut conn| async move { entry_dao::stage(&mut conn, &entry).await })
+                .with(move |conn| async move { entry_dao::stage(&conn, &entry).await })
                 .await
                 .expect("staged");
             store
-                .with(move |mut conn| async move {
-                    entry_dao::commit_staged(&mut conn, id_user).await
+                .with(move |conn| async move {
+                    entry_dao::commit_staged(&conn, id_user).await
                 })
                 .await
                 .expect("committed");
@@ -219,13 +231,11 @@ mod tests {
 
     async fn remaining(db: &Db, id_feed: i64) -> Vec<String> {
         let db = db.clone();
-        db.with(move |mut conn| async move {
-            Ok(
-                sqlx::query_scalar("SELECT guid FROM entry WHERE id_feed = ?1 ORDER BY id")
+        db.with(move |conn| async move {
+            query_scalar("SELECT guid FROM entry WHERE id_feed = ?1 ORDER BY id")
                     .bind(id_feed)
-                    .fetch_all(&mut *conn)
-                    .await?,
-            )
+                    .fetch_all(&conn)
+                    .await
         })
         .await
         .expect("read")
@@ -246,8 +256,8 @@ mod tests {
     async fn with_no_bound_configured_nothing_is_deleted() {
         let (db, feed) = seeded(5).await;
         let deleted =
-            db.with(|mut conn| async move {
-                clean_old_entries(&mut conn, feed.id, &options(), NOW).await
+            db.with(|conn| async move {
+                clean_old_entries(&conn, feed.id, &options(), NOW).await
             })
             .await
             .expect("cleaned");
@@ -266,8 +276,8 @@ mod tests {
             ..options()
         };
         let deleted =
-            db.with(|mut conn| async move {
-                clean_old_entries(&mut conn, feed.id, &options, NOW).await
+            db.with(|conn| async move {
+                clean_old_entries(&conn, feed.id, &options, NOW).await
             })
             .await
             .expect("cleaned");
@@ -285,8 +295,8 @@ mod tests {
             ..options()
         };
         let deleted =
-            db.with(|mut conn| async move {
-                clean_old_entries(&mut conn, feed.id, &options, NOW).await
+            db.with(|conn| async move {
+                clean_old_entries(&conn, feed.id, &options, NOW).await
             })
             .await
             .expect("cleaned");
@@ -303,7 +313,7 @@ mod tests {
             ..options()
         };
         db.with(
-            |mut conn| async move { clean_old_entries(&mut conn, feed.id, &options, NOW).await },
+            |conn| async move { clean_old_entries(&conn, feed.id, &options, NOW).await },
         )
         .await
         .expect("cleaned");
@@ -320,8 +330,8 @@ mod tests {
         // One refresh saw every article at this instant, so the unconditional clause protects all
         // of them however old the age bound says they are.
         let guids: Vec<String> = (0..5).map(|n| format!("g{n}")).collect();
-        db.with(move |mut conn| async move {
-            entry_dao::update_last_seen(&mut conn, feed.id, &guids, NOW).await
+        db.with(move |conn| async move {
+            entry_dao::update_last_seen(&conn, feed.id, &guids, NOW).await
         })
         .await
         .expect("seen");
@@ -330,8 +340,8 @@ mod tests {
             ..options()
         };
         let deleted =
-            db.with(|mut conn| async move {
-                clean_old_entries(&mut conn, feed.id, &options, NOW).await
+            db.with(|conn| async move {
+                clean_old_entries(&conn, feed.id, &options, NOW).await
             })
             .await
             .expect("cleaned");
@@ -346,28 +356,28 @@ mod tests {
             ..options()
         };
         // Star the oldest, label the next.
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             let ids: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
+                query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
                     .bind(feed.id)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             entry_dao::mark_favorite(
-                &mut conn,
+                &conn,
                 feed.id_user,
                 &[EntryId::from_micros(ids[0])],
                 true,
             )
             .await?;
-            let tag = tag_dao::find_or_create(&mut conn, feed.id_user, "keepme").await?;
-            tag_dao::tag_entries(&mut conn, tag, &[ids[1]]).await?;
+            let tag = tag_dao::find_or_create(&conn, feed.id_user, "keepme").await?;
+            tag_dao::tag_entries(&conn, tag, &[ids[1]]).await?;
             Ok(())
         })
         .await
         .expect("marked");
 
         db.with(
-            |mut conn| async move { clean_old_entries(&mut conn, feed.id, &options, NOW).await },
+            |conn| async move { clean_old_entries(&conn, feed.id, &options, NOW).await },
         )
         .await
         .expect("cleaned");
@@ -381,14 +391,14 @@ mod tests {
     #[tokio::test]
     async fn unread_articles_survive_when_keep_unreads_is_on() {
         let (db, feed) = seeded(5).await;
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             let ids: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
+                query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
                     .bind(feed.id)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             entry_dao::mark_read(
-                &mut conn,
+                &conn,
                 feed.id_user,
                 &[EntryId::from_micros(ids[0])],
                 false,
@@ -405,7 +415,7 @@ mod tests {
             ..options()
         };
         db.with(
-            |mut conn| async move { clean_old_entries(&mut conn, feed.id, &options, NOW).await },
+            |conn| async move { clean_old_entries(&conn, feed.id, &options, NOW).await },
         )
         .await
         .expect("cleaned");
@@ -424,8 +434,8 @@ mod tests {
             ..options()
         };
         let deleted =
-            db.with(|mut conn| async move {
-                clean_old_entries(&mut conn, feed.id, &options, NOW).await
+            db.with(|conn| async move {
+                clean_old_entries(&conn, feed.id, &options, NOW).await
             })
             .await
             .expect("cleaned");
@@ -437,36 +447,36 @@ mod tests {
     #[tokio::test]
     async fn articles_not_seen_for_ten_seconds_are_read_as_gone() {
         let (db, feed) = seeded(3).await;
-        db.with(|mut conn| async move {
+        db.with(|conn| async move {
             let ids: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
+                query_scalar("SELECT id FROM entry WHERE id_feed = ?1 ORDER BY id")
                     .bind(feed.id)
-                    .fetch_all(&mut *conn)
+                    .fetch_all(&conn)
                     .await?;
             // All three unread again; two of them were last seen long ago.
             entry_dao::mark_read(
-                &mut conn,
+                &conn,
                 feed.id_user,
                 &[EntryId::from_micros(ids[0])],
                 false,
             )
             .await?;
             entry_dao::mark_read(
-                &mut conn,
+                &conn,
                 feed.id_user,
                 &[EntryId::from_micros(ids[1])],
                 false,
             )
             .await?;
-            sqlx::query("UPDATE entry SET lastSeen = ?2 WHERE id = ?1")
+            query("UPDATE entry SET lastSeen = ?2 WHERE id = ?1")
                 .bind(ids[0])
                 .bind(NOW - 100)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
-            sqlx::query("UPDATE entry SET lastSeen = ?2 WHERE id = ?1")
+            query("UPDATE entry SET lastSeen = ?2 WHERE id = ?1")
                 .bind(ids[1])
                 .bind(NOW - 9)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
@@ -474,7 +484,7 @@ mod tests {
         .expect("prepared");
 
         let affected = db
-            .with(|mut conn| async move { mark_read_not_seen(&mut conn, feed.id, NOW).await })
+            .with(|conn| async move { mark_read_not_seen(&conn, feed.id, NOW).await })
             .await
             .expect("marked");
         assert_eq!(affected, 1, "the ten-second grace spares the recent one");
@@ -483,10 +493,10 @@ mod tests {
     #[tokio::test]
     async fn the_unread_cap_reads_all_but_the_newest_n() {
         let (db, feed) = seeded(5).await;
-        db.with(|mut conn| async move {
-            sqlx::query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
+        db.with(|conn| async move {
+            query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
                 .bind(feed.id)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
@@ -494,18 +504,18 @@ mod tests {
         .expect("all unread");
 
         let affected = db
-            .with(|mut conn| async move { mark_read_max_unread(&mut conn, feed.id, 2).await })
+            .with(|conn| async move { mark_read_max_unread(&conn, feed.id, 2).await })
             .await
             .expect("marked");
         assert_eq!(affected, 3);
         let unread: Vec<String> = db
-            .with(move |mut conn| async move {
-                Ok(sqlx::query_scalar(
+            .with(move |conn| async move {
+                query_scalar(
                     "SELECT guid FROM entry WHERE id_feed = ?1 AND is_read = 0 ORDER BY id",
                 )
                 .bind(feed.id)
-                .fetch_all(&mut *conn)
-                .await?)
+                .fetch_all(&conn)
+                .await
             })
             .await
             .expect("read");
@@ -515,17 +525,17 @@ mod tests {
     #[tokio::test]
     async fn an_unread_count_under_the_cap_marks_nothing() {
         let (db, feed) = seeded(2).await;
-        db.with(|mut conn| async move {
-            sqlx::query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
+        db.with(|conn| async move {
+            query("UPDATE entry SET is_read = 0 WHERE id_feed = ?1")
                 .bind(feed.id)
-                .execute(&mut *conn)
+                .execute(&conn)
                 .await?;
             Ok(())
         })
         .await
         .expect("all unread");
         let affected = db
-            .with(|mut conn| async move { mark_read_max_unread(&mut conn, feed.id, 5).await })
+            .with(|conn| async move { mark_read_max_unread(&conn, feed.id, 5).await })
             .await
             .expect("marked");
         assert_eq!(
