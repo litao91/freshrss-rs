@@ -85,7 +85,9 @@
    * rather than being allowed to carry their own, so a feed cannot open a tab or drop the referrer
    * policy the reader expects.
    */
-  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  // Each pane owns its media context. Closing one must release its sanitizer hooks.
+  const purifier = DOMPurify(window);
+  purifier.addHook('afterSanitizeAttributes', (node) => {
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
       node.target = '_blank';
       node.rel = 'noopener noreferrer';
@@ -166,7 +168,7 @@
 
   const clean = (html: string, via: string): string => {
     mediaVia = via;
-    return DOMPurify.sanitize(html, {
+    return purifier.sanitize(html, {
       USE_PROFILES: { html: true },
       ADD_ATTR: ['target', 'rel', 'controls', 'preload', 'sandbox', 'allowfullscreen'],
     });
@@ -201,10 +203,8 @@
    * through the list (`s`, `m`, or clicking the star) updates the row. Without this the read bar's star
    * would keep showing the state the article was fetched with, disagreeing with the list beside it.
    */
-  const row = $derived.by(() => {
-    const current = detail;
-    return current ? entryById(current.entry.id) : undefined;
-  });
+  const row = $derived(entryById(entryId));
+  const original = $derived(detail?.entry.link ?? row?.link);
   const starred = $derived(row?.is_favorite ?? detail?.entry.is_favorite ?? false);
   const read = $derived(row?.is_read ?? detail?.entry.is_read ?? false);
   const readMins = $derived(detail ? readingMinutes(detail.entry.content_text) : 0);
@@ -299,9 +299,12 @@
     };
   });
 
-  // The next article is fetched while this one is being read, so `j` and Next render from cache.
+  // Only cache articles in the listing. Off-list navigation needs fresh neighbours
+  // for the current scope and sort order.
   $effect(() => {
-    if (detail) prefetchDetail(nextId, { ...listParams(), limit: undefined });
+    if (detail?.entry.id === entryId && nextId && entryById(nextId)) {
+      prefetchDetail(nextId, { include_neighbors: false });
+    }
   });
 
   $effect(() => {
@@ -314,45 +317,35 @@
     controller = new AbortController();
     const mine = controller.signal;
 
+    const id = entryId;
     loading = true;
     error = null;
-    // The mode belongs to the article being read, not to the pane: carrying it across would show
-    // one article's scraped body request as though it applied to the next.
     showFull = false;
     fetchingFull = false;
+    refetchingFull = false;
+    showTop = false;
+    if (scrollEl) resetScroll(scrollEl);
+
     try {
-      // The listing context travels with the request, so prev/next follow the order on screen rather
-      // than the order in the database. All of it, not a subset: the neighbours have to come from the
-      // listing the reader is looking at, scope and star filter included, or "next" at the end of one
-      // feed's page lands in another feed.
-      const params = { ...listParams(), limit: undefined };
-      // A cached or already-prefetched article renders without a round trip: walking back to the
-      // previous article, or forward into one fetched while reading, is instant. The article is
-      // held in a local until every read of it is done: this function runs inside the `entryId`
-      // effect on a cache hit, and reading `detail` synchronously after writing it there would
-      // make the effect invalidate itself forever.
-      const ready = cachedDetail(entryId);
-      let current: EntryDetail;
-      if (ready) {
-        current = ready;
-      } else {
-        // A prefetch that failed resolves null; fall back to a fetch of our own rather than
-        // rendering nothing.
-        const prefetched = await inflightDetail(entryId);
+      // Clear the previous article immediately. Its actions and content must never
+      // be available under the incoming selection, even on a slow connection.
+      const listed = entryById(id);
+      const alreadyRead = listed?.is_read;
+      detail = listed ? cachedDetail(id) : null;
+      if (!detail) {
+        const pending = listed && inflightDetail(id);
+        const prefetched = pending ? await pending : null;
         if (mine.aborted) return;
-        current = prefetched ?? (await api.entry(entryId, params, mine));
+        const params = listed ? { include_neighbors: false } : { ...listParams(), limit: undefined };
+        const result = prefetched ?? (await api.entry(id, params, mine));
         if (mine.aborted) return;
-        storeDetail(entryId, current);
+        detail = result;
       }
-      detail = current;
-      // A click already marked the row, and cached detail can predate that change. Only
-      // keyboard navigation or a deep link should still need the write.
-      const entry = entryById(current.entry.id) ?? current.entry;
-      if (!entry.is_read) void setRead([entry.id], true);
-      // The new article starts at the top, and instantly: gliding up through the tail of the
-      // previous one would be motion with nothing to say.
-      if (scrollEl) resetScroll(scrollEl);
-      showTop = false;
+      // Keep the reactive object even when the prefetch finished before navigation.
+      if (listed) storeDetail(id, detail);
+      // Respect a manual mark-unread while an article opened by click was loading.
+      const entry = entryById(id) ?? detail.entry;
+      if (!alreadyRead && !entry.is_read) void setRead([entry.id], true);
     } catch (err) {
       if (mine.aborted) return;
       error = err instanceof Error ? err.message : 'Could not load the article';
@@ -379,38 +372,27 @@
       showFull = true;
       return;
     }
-    fetchingFull = true;
-    try {
-      const got = await api.fulltext(detail.entry.id);
-      if (!detail) return;
-      detail.entry.full_content = got.content_html;
-      showFull = true;
-    } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Could not fetch the full article');
-    } finally {
-      fetchingFull = false;
-    }
+    await fetchFull(false);
   }
 
-  /**
-   * Scrapes the article again even though a body is stored.
-   *
-   * The endpoint always re-fetches; it is the pane that prefers the stored copy. A publisher who
-   * fixes a broken page, or a body scraped before the extraction improved, is exactly why someone
-   * needs the other half of that arrangement.
-   */
-  async function refetchFull(): Promise<void> {
-    if (!detail) return;
-    refetchingFull = true;
+  async function fetchFull(refetch: boolean): Promise<void> {
+    const article = detail;
+    const signal = controller?.signal;
+    if (!article || !signal || fetchingFull || refetchingFull) return;
+    if (refetch) refetchingFull = true;
+    else fetchingFull = true;
     try {
-      const got = await api.fulltext(detail.entry.id);
-      if (!detail) return;
-      detail.entry.full_content = got.content_html;
+      const got = await api.fulltext(article.entry.id, signal);
+      if (signal.aborted) return;
+      article.entry.full_content = got.content_html;
       showFull = true;
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : 'Could not fetch the full article');
+      if (!signal.aborted) notifyError(err instanceof Error ? err.message : 'Could not fetch the full article');
     } finally {
-      refetchingFull = false;
+      if (!signal.aborted) {
+        fetchingFull = false;
+        refetchingFull = false;
+      }
     }
   }
 
@@ -474,13 +456,11 @@
   }
 
   function toggleStar(): void {
-    if (!detail) return;
-    void setStarred([detail.entry.id], !starred);
+    if (row || detail) void setStarred([entryId], !starred);
   }
 
   function toggleUnread(): void {
-    if (!detail) return;
-    void setRead([detail.entry.id], !read);
+    if (row || detail) void setRead([entryId], !read);
   }
 
   /**
@@ -498,9 +478,10 @@
     const trimmed = name?.trim();
     if (!trimmed || !detail) return;
     try {
-      const labels = await api.addLabels(detail.entry.id, [trimmed]);
-      detail.entry.labels = labels;
-      setLabels(detail.entry.id, labels);
+      const article = detail;
+      const labels = await api.addLabels(article.entry.id, [trimmed]);
+      article.entry.labels = labels;
+      setLabels(article.entry.id, labels);
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Could not add the label');
     }
@@ -509,9 +490,10 @@
   async function removeLabel(name: string): Promise<void> {
     if (!detail) return;
     try {
-      const labels = await api.removeLabel(detail.entry.id, name);
-      detail.entry.labels = labels;
-      setLabels(detail.entry.id, labels);
+      const article = detail;
+      const labels = await api.removeLabel(article.entry.id, name);
+      article.entry.labels = labels;
+      setLabels(article.entry.id, labels);
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Could not remove the label');
     }
@@ -526,9 +508,7 @@
    * the server's value is the fallback for arriving here by a deep link with no list at all.
    */
   function neighbour(direction: -1 | 1): string | null {
-    const id = detail?.entry.id;
-    if (!id) return null;
-    const at = entryIndex(id);
+    const at = entryIndex(entryId);
     if (at >= 0) {
       const row = entries.items[at + direction];
       return row ? row.id : null;
@@ -547,10 +527,7 @@
    * `Next` and swallows `j`, with the rest of the listing one request away.
    */
   const pageEnd = $derived(
-    detail !== null &&
-      nextId === null &&
-      entries.hasMore &&
-      entries.items[entries.items.length - 1]?.id === detail.entry.id,
+    nextId === null && entries.hasMore && entries.items[entries.items.length - 1]?.id === entryId,
   );
 
   /** Exposed so the shortcuts can move between articles without the pane knowing about the list. */
@@ -568,14 +545,16 @@
     // Fetch the page and walk into it, which is what `j` does in the list. Navigating straight to an
     // id the list does not hold would leave the reader reading with no row highlighted and nothing
     // to scroll to, and every step after that would be another id from the server rather than a row.
+    const anchor = entryId;
     await loadMore();
-    const at = entryIndex(detail?.entry.id ?? null);
+    if (entryId !== anchor || controller?.signal.aborted) return;
+    const at = entryIndex(anchor);
     const row = at < 0 ? undefined : entries.items[at + 1];
     if (row) onNavigate(row.id);
   }
 
   export function openOriginal(): void {
-    if (detail?.entry.link) window.open(detail.entry.link, '_blank', 'noopener,noreferrer');
+    if (original) window.open(original, '_blank', 'noopener,noreferrer');
   }
 
   /** The playable enclosure, if there is one, for `section.rd-player`. */
@@ -588,11 +567,8 @@
   const mediaIsAudio = $derived((media?.type ?? '').toLowerCase().startsWith('audio/'));
 </script>
 
-<section class="rd-read" class:is-loading={loading} aria-label={detail?.entry.title ?? 'Article'}>
+<section class="rd-read" class:is-loading={loading} aria-label={row?.title ?? detail?.entry.title ?? 'Article'}>
   <div class="rd-read-bar">
-    {#if loading}
-      <span class="rd-spinner" role="status" aria-label={t('common.loading')}></span>
-    {/if}
     <button class="rd-icon-btn rd-back" type="button" title="Back to list" onclick={onBack}>
       <i class="ri-arrow-left-line" aria-hidden="true"></i>
       <span class="rd-sr">Back to list</span>
@@ -673,24 +649,22 @@
       {/snippet}
     </ActionButton>
     <span class="rd-bar-div" aria-hidden="true"></span>
-    <button class="rd-icon-btn" type="button" title="Add a label" onclick={() => void addLabel()}>
+    <button class="rd-icon-btn" type="button" title="Add a label" disabled={!detail} onclick={() => void addLabel()}>
       <i class="ri-price-tag-3-line" aria-hidden="true"></i>
       <span class="rd-sr">Add a label</span>
     </button>
-    {#if detail?.entry.link}
-      <a class="rd-icon-btn" href={detail.entry.link} target="_blank" rel="noopener noreferrer" title="Open original (v)">
+    {#if original}
+      <a class="rd-icon-btn" href={original} target="_blank" rel="noopener noreferrer" title="Open original (v)">
         <i class="ri-external-link-line" aria-hidden="true"></i>
         <span class="rd-sr">Open original</span>
       </a>
-    {/if}
-    {#if detail?.entry.link}
       <button
         class="rd-icon-btn rd-fulltext-btn"
         type="button"
         title={showFull ? 'Show the feed’s version' : 'Show the full article'}
         aria-pressed={showFull}
         aria-busy={fetchingFull}
-        disabled={fetchingFull}
+        disabled={!detail || fetchingFull || refetchingFull}
         onclick={() => void toggleFull()}
       >
         <i class={fetchingFull ? 'ri-loader-4-line is-spinning' : showFull ? 'ri-file-text-line' : 'ri-article-line'}></i>
@@ -703,7 +677,7 @@
           title="Re-fetch the full article"
           aria-busy={refetchingFull}
           disabled={refetchingFull || fetchingFull}
-          onclick={() => void refetchFull()}
+          onclick={() => void fetchFull(true)}
         >
           <i class={refetchingFull ? 'ri-loader-4-line is-spinning' : 'ri-refresh-line'}></i>
           <span class="rd-sr">Re-fetch the full article</span>
@@ -714,6 +688,7 @@
     <CopyButton
       class="rd-icon-btn rd-share-btn"
       title="Share"
+      disabled={!detail}
       content={shareText}
       on_copy_error={() => notifyError('The browser would not let us copy the link')}
     >
@@ -729,7 +704,7 @@
   </div>
 
   <div id="rd-read-scroll" class="rd-read-scroll" bind:this={scrollEl} onscroll={onReadScroll}>
-    {#if loading && detail}
+    {#if loading}
       <div class="rd-read-loading rd-bar" aria-hidden="true"></div>
     {/if}
     <div class="rd-read-progress" aria-hidden="true"></div>
@@ -743,11 +718,18 @@
       </div>
     {:else if loading && !detail}
       <div class="rd-skeleton-article" aria-busy="true">
-        <span class="rd-sr">{t('common.loading')}</span>
-        <span class="rd-skeleton-bar rd-skeleton-kicker" aria-hidden="true"></span>
-        <span class="rd-skeleton-bar rd-skeleton-h1" aria-hidden="true"></span>
-        <span class="rd-skeleton-bar rd-skeleton-h1" style:width="72%" aria-hidden="true"></span>
-        <span class="rd-skeleton-bar rd-skeleton-byline" aria-hidden="true"></span>
+        <span class="rd-sr" role="status">{t('common.loading')}</span>
+        {#if row}
+          <header class="rd-article-head">
+            <span class="rd-article-feed"><i class="ri-rss-line" aria-hidden="true"></i>{row.feed_name}</span>
+            <h1 class="rd-article-title">{row.title}</h1>
+            <p class="rd-article-byline">{formatFullTime(row.date)}</p>
+          </header>
+        {:else}
+          <span class="rd-skeleton-bar rd-skeleton-kicker" aria-hidden="true"></span>
+          <span class="rd-skeleton-bar rd-skeleton-h1" aria-hidden="true"></span>
+          <span class="rd-skeleton-bar rd-skeleton-byline" aria-hidden="true"></span>
+        {/if}
         <div class="rd-skeleton-prose" aria-hidden="true">
           {#each Array(9) as _, i (i)}
             <span class="rd-skeleton-bar" style:width="{i % 3 === 2 ? 60 : i % 3 === 1 ? 92 : 100}%"></span>
@@ -755,7 +737,7 @@
         </div>
       </div>
     {:else if detail}
-      {#key entryId}
+      {#key detail.entry.id}
       <article class="rd-article">
         <header class="rd-article-head">
           <a

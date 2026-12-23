@@ -81,6 +81,10 @@ pub struct ListParams {
     /// Opaque; pass back the value the previous page returned.
     pub cursor: Option<String>,
     pub limit: Option<usize>,
+    /// Set to false on continuation pages to reuse the first page's unread count.
+    pub include_unread: Option<bool>,
+    /// Set to false on detail requests when the client already has the listing.
+    pub include_neighbors: Option<bool>,
 }
 
 impl ListParams {
@@ -252,11 +256,8 @@ pub async fn list_entries(
     let id_user = user.id;
     let now = now_micros();
 
-    // The search is parsed before the database is touched, so a malformed one is a cheap 400.
-    let parsed = match params.search.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(text) => Some(crate::service::search::compile(text, id_user, &state.db).await?),
-    };
+    let include_unread = params.include_unread.unwrap_or(true);
+    let parsed = compile_search(params.search.as_deref(), id_user, &state).await?;
     let query = params.into_query(id_user, parsed, now).map_err(ApiError)?;
 
     let page = state
@@ -273,7 +274,11 @@ pub async fn list_entries(
             } else {
                 rows
             };
-            let unread = count_unread(&conn, &query).await?;
+            let unread = if include_unread {
+                Some(count_unread(&conn, &query).await?)
+            } else {
+                None
+            };
 
             let cursor = match (has_more, rows.last()) {
                 (true, Some(last)) => {
@@ -308,6 +313,7 @@ pub async fn show(
     let id = entry_id(id).map_err(ApiError)?;
     let now = now_micros();
 
+    let include_neighbors = params.include_neighbors.unwrap_or(true);
     let parsed = compile_search(params.search.as_deref(), id_user, &state).await?;
     let query = params.into_query(id_user, parsed, now).map_err(ApiError)?;
 
@@ -319,34 +325,19 @@ pub async fn show(
                 .ok_or_else(|| Error::NotFound(format!("entry {id:?}")))?;
             let (full, feed) = entry_service::full(&conn, &entry).await?;
 
-            // The neighbours in *this* listing, not in the database: the reading pane's prev/next
-            // buttons have to follow the order the reader is looking at, which a `sort=title` list
-            // and a `sort=date` list disagree about.
-            let mut next_query = query.clone();
-            next_query.limit = 1;
-            next_query.cursor = Some(entry_query::cursor_after(&conn, &query, id).await?);
-            let next = list(&conn, &next_query)
-                .await?
-                .into_iter()
-                .next()
-                .map(|e| e.id);
-
-            // Reversing every level of the ladder is what "the article before this one" means.
-            let mut prev_query = query.clone();
-            prev_query.limit = 1;
-            prev_query.order = query.order.reverse();
-            prev_query.secondary_order = query.secondary_order.reverse();
-            prev_query.cursor = Some(Cursor {
-                id,
-                values: entry_query::cursor_after(&conn, &query, id)
-                    .await?
-                    .values,
-            });
-            let prev = list(&conn, &prev_query)
-                .await?
-                .into_iter()
-                .next()
-                .map(|e| e.id);
+            // Both directions share the same boundary. Reverse every sort level for previous.
+            let (prev, next) = if include_neighbors {
+                let mut adjacent = query;
+                adjacent.limit = 1;
+                adjacent.cursor = Some(entry_query::cursor_after(&conn, &adjacent, id).await?);
+                let next = entry_query::list_ids(&conn, &adjacent).await?.pop();
+                adjacent.order = adjacent.order.reverse();
+                adjacent.secondary_order = adjacent.secondary_order.reverse();
+                let prev = entry_query::list_ids(&conn, &adjacent).await?.pop();
+                (prev, next)
+            } else {
+                (None, None)
+            };
 
             Ok(EntryDetailDto {
                 entry: full,
@@ -569,6 +560,8 @@ pub async fn mark_all_read(
         // The page size is irrelevant to an update, and asking for one row would mark one row; the
         // limit is lifted below. The sort is not — it is what places the anchor.
         limit: None,
+        include_unread: None,
+        include_neighbors: None,
     };
     let query = params.into_query(id_user, parsed, now).map_err(ApiError)?;
     let star = body.star.unwrap_or(false);
@@ -604,14 +597,11 @@ pub async fn mark_all_read(
                 }
                 None => select.cursor = None,
             }
-            let rows = list(&conn, &select).await?;
-            if rows.is_empty() {
+            let ids = entry_query::list_ids(&conn, &select).await?;
+            if ids.is_empty() {
                 return Ok(0);
             }
-            let ids: Vec<EntryId> = rows.iter().map(|e| e.id).collect();
-            let mut feeds: Vec<i64> = rows.iter().map(|e| e.id_feed).collect();
-            feeds.sort_unstable();
-            feeds.dedup();
+            let feeds = entry_dao::feed_ids_for(&conn, id_user, &ids).await?;
             let marked = entry_dao::mark_read(&conn, id_user, &ids, true).await?;
             if star {
                 entry_dao::mark_favorite(&conn, id_user, &ids, true).await?;
@@ -854,6 +844,8 @@ mod tests {
             id_min: None,
             cursor: None,
             limit: None,
+            include_unread: None,
+            include_neighbors: None,
         }
     }
 

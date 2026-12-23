@@ -3,8 +3,7 @@
 //! Isolated in its own module because it is the most intricate SQL in the crate and because the SQL
 //! half of it is *pure*: [`EntryQuery::build_rows`] turns a request into a [`sqlx::QueryBuilder`] —
 //! statement text and bound values, in the same order — with no connection in sight, so every shape
-//! below is testable without a database. [`list`] and [`count_unread`] at the bottom are the only two
-//! functions that touch one.
+//! below is testable without a database.
 //!
 //! # Two statements, not one
 //!
@@ -813,6 +812,15 @@ fn boundary(row: &Row, index: usize, numeric: bool) -> Result<CursorValue> {
         Value::Real(f) => CursorValue::Text(f.to_string()),
         Value::Text(t) => CursorValue::Text(t),
     })
+}
+
+/// Navigation and bulk operations only need ids. Keep article bodies out of memory.
+pub async fn list_ids(conn: &Connection, q: &EntryQuery) -> Result<Vec<EntryId>> {
+    q.build_ids()?
+        .build()
+        .try_map(|row| row.try_get_idx::<i64>(0).map(EntryId::from_micros))
+        .fetch_all(conn)
+        .await
 }
 
 /// Runs the listing and reads the rows.

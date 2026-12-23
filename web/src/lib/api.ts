@@ -379,7 +379,7 @@ export interface EntryPage {
   has_more: boolean;
   /** The snapshot fence. Send it back on later pages so articles arriving mid-scroll do not shift them. */
   id_max: string;
-  unread_in_scope: number;
+  unread_in_scope?: number;
 }
 
 export interface EntryFull extends EntrySummary {
@@ -442,6 +442,8 @@ export interface EntryListParams {
   id_min?: string;
   cursor?: string;
   limit?: number;
+  include_unread?: boolean;
+  include_neighbors?: boolean;
 }
 
 /** Which side of an anchor row a bulk mark-read covers. */
@@ -636,8 +638,9 @@ export const api = {
     ),
 
   /** Fetches the article body from the article's own page, and stores it on the entry. */
-  fulltext: (id: string) =>
+  fulltext: (id: string, signal?: AbortSignal) =>
     request<FulltextResult>(`/entries/${encodeURIComponent(id)}/fulltext`, {
+      signal,
       method: 'POST',
       body: {},
     }),

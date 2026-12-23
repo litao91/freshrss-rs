@@ -572,7 +572,9 @@ pub struct EntryPageDto {
     /// The snapshot fence. Echo it back on subsequent pages so articles arriving mid-scroll do not
     /// appear part-way down the list.
     pub id_max: EntryId,
-    pub unread_in_scope: i64,
+    /// Omitted when the client already has a count and requests `include_unread=false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_in_scope: Option<i64>,
 }
 
 /// Writes an id as a JSON string.

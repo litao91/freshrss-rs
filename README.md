@@ -221,6 +221,7 @@ npm --prefix web run check
 node web/tools/browser-check.mjs http://127.0.0.1:8080 <user> <password>
 node web/tools/mark-from-check.mjs http://127.0.0.1:8080 <user> <password>
 node web/tools/page-boundary-check.mjs http://127.0.0.1:8080 <user> <password>
+node web/tools/navigation-check.mjs http://127.0.0.1:8080 <user> <password>
 ```
 
 Tests are offline: feed parsing runs against `fixtures/`, and HTTP behaviour is exercised through
@@ -238,6 +239,10 @@ flight and reads across the boundary: `Next` stays live on the last row that has
 the page the list has usually already asked for, and lands the reader in the list with the row
 highlighted rather than off the edge of it — and it does go dead at the true end, which is the other
 half of the same question: 10 checks.
+
+Run the fourth command on a fresh copy of the demo data. It checks desktop and mobile search,
+browser history, pagination and rapid navigation with delayed responses. It also checks that
+returning to a prefetched article reuses its full text.
 
 ## Deploying
 
@@ -287,3 +292,7 @@ specificity, because a scoped `tag.svelte-<hash>` rule outranks any single class
 stays hand-rolled is what the library's primitives would make worse: the sidebar is real
 `<a href>` rows, so middle-click, open-in-new-tab and the status bar keep working, and search stays
 a box in the top bar rather than a command palette.
+
+Press `/` to focus search. Typing suggests matching feeds, folders and labels from the
+subscriptions already loaded in the browser. Use ↓ and Enter to jump to a suggestion, or press
+Enter in the search box to search articles.

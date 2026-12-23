@@ -3077,7 +3077,7 @@ html[data-bs-theme='dark'] .rd-auth-field .rd-input {
   opacity: 0.55;
 }
 
-/* --- article switch: a sticky bar plus a dim of the outgoing article --- */
+/* --- article loading progress --- */
 
 .rd-read-loading {
   position: sticky;
@@ -3085,14 +3085,6 @@ html[data-bs-theme='dark'] .rd-auth-field .rd-input {
   z-index: 6;
   height: 2px;
   margin-bottom: -2px;
-}
-
-.rd-article {
-  transition: opacity var(--rd-ease);
-}
-
-.rd-read.is-loading .rd-article {
-  opacity: 0.55;
 }
 
 /* Scroll-edge shadows were tried two ways (local/scroll backgrounds, then scroll-timeline sticky
@@ -3349,7 +3341,7 @@ dialog::backdrop {
   background: var(--fd-line);
 }
 
-/* --- search: recent queries + syntax help --- */
+/* --- search and quick navigation --- */
 
 .rd-search-suggest {
   position: absolute;
@@ -3357,7 +3349,7 @@ dialog::backdrop {
   left: 0;
   right: 0;
   z-index: 40;
-  max-height: 16rem;
+  max-height: min(22rem, 65dvh);
   overflow-y: auto;
   padding: 0.4rem;
   border: 1px solid var(--fd-line);
@@ -3367,7 +3359,29 @@ dialog::backdrop {
 }
 
 .rd-search-suggest .rd-menu-item {
-  font-size: 0.85rem;
+  min-height: 2.65rem;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+.rd-search-suggest .rd-menu-item:focus-visible {
+  outline-offset: -2px;
+  background: var(--fd-soft);
+}
+
+.rd-search-suggest .rd-count {
+  margin-left: 0.25rem;
+}
+
+.rd-search-suggest .rd-search-submit {
+  border-top: 1px solid var(--fd-line);
+  border-radius: 0 0 var(--rd-radius-sm) var(--rd-radius-sm);
+  color: var(--fd-accent);
+  font-weight: 600;
+}
+
+.rd-search-submit i {
+  color: inherit;
 }
 
 .rd-search-suggest-clear {
@@ -3527,7 +3541,8 @@ dialog::backdrop {
     display: none;
   }
 
-  .rd-article {
+  .rd-article,
+  .rd-skeleton-article {
     padding: 1.1rem 1rem 3rem;
   }
 

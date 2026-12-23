@@ -140,7 +140,7 @@ async function appendPage(cursor: string): Promise<void> {
   entries.loadingMore = true;
   try {
     const page = await api.entries(
-      { ...listParams(), cursor, id_max: entries.idMax ?? undefined },
+      { ...listParams(), cursor, id_max: entries.idMax ?? undefined, include_unread: false },
       controller?.signal,
     );
     if (mine !== generation) return;
@@ -156,7 +156,7 @@ function apply(page: EntryPage, append: boolean): void {
     positions.clear();
     entries.items = [];
     entries.idMax = page.id_max;
-    entries.unreadInScope = page.unread_in_scope;
+    entries.unreadInScope = page.unread_in_scope ?? 0;
   }
   for (const item of page.items) {
     if (positions.has(item.id)) continue;

@@ -1092,6 +1092,36 @@ async fn unread(app: &Router, cookie: &str, params: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn the_reader_can_skip_counts_and_neighbors_it_already_has() {
+    let (app, cookie) = signed_in_with(WIDE_FEED_BODY).await;
+    post(&app, "/api/v1/feeds", &cookie, json!({"url": FEED_URL})).await;
+
+    let path = "/api/v1/entries?scope=all&sort=title&order=asc&limit=3";
+    let first = get(&app, path, &cookie).await;
+    assert_eq!(first.body["unread_in_scope"], 5);
+    let cursor = first.body["cursor"].as_str().expect("another page");
+    let more = format!("{path}&cursor={cursor}");
+    let normal = get(&app, &more, &cookie).await;
+    let lean = get(&app, &format!("{more}&include_unread=false"), &cookie).await;
+    assert_eq!(normal.body["unread_in_scope"], 5);
+    assert!(lean.body.get("unread_in_scope").is_none());
+    assert_eq!(lean.body["items"], normal.body["items"]);
+    assert_eq!(lean.body["items"].as_array().unwrap().len(), 2);
+
+    let rows = &first.body["items"];
+    let id = rows[1]["id"].as_str().unwrap();
+    let path = format!("/api/v1/entries/{id}?scope=all&sort=title&order=asc");
+    let normal = get(&app, &path, &cookie).await;
+    let lean = get(&app, &format!("{path}&include_neighbors=false"), &cookie).await;
+    assert_eq!(normal.body["prev_id"], rows[0]["id"]);
+    assert_eq!(normal.body["next_id"], rows[2]["id"]);
+    assert!(lean.body["prev_id"].is_null());
+    assert!(lean.body["next_id"].is_null());
+    assert_eq!(lean.body["entry"], normal.body["entry"]);
+    assert_eq!(lean.body["feed"], normal.body["feed"]);
+}
+
+#[tokio::test]
 async fn an_anchor_marks_one_side_of_the_row_the_reader_is_on() {
     let (app, cookie) = signed_in_with(WIDE_FEED_BODY).await;
     post(&app, "/api/v1/feeds", &cookie, json!({"url": FEED_URL})).await;

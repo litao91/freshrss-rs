@@ -3,9 +3,8 @@
   import { OPML_EXPORT_URL } from '../lib/api';
   import { contrastInk, formatCount } from '../lib/format';
   import { t, tf } from '../lib/i18n';
-  import { setDrawerOpen } from '../lib/prefs.svelte';
   import { tree } from '../lib/session.svelte';
-  import { isActive, selectScope, view, type Scope } from '../lib/view.svelte';
+  import { isActive, navigateScope, scopeHref, view, type Scope } from '../lib/view.svelte';
 
   interface Props {
     /** Opens `#rd-add-dialog`. */
@@ -54,23 +53,6 @@
   const feedScope = (feed: FeedNode): Scope => ({ kind: 'feed', id: feed.id, name: feed.name });
   const labelScope = (label: LabelCount): Scope => ({ kind: 'label', id: label.id, name: label.name });
 
-  function scopeHref(scope: Scope): string {
-    switch (scope.kind) {
-      case 'main':
-        return '/';
-      case 'starred':
-        return '/?view=starred';
-      case 'category':
-        return `/?folder=${scope.id}`;
-      case 'feed':
-        return `/?feed=${scope.id}`;
-      case 'label':
-        return `/?label=${scope.id}`;
-      case 'search':
-        return `/?search=${encodeURIComponent(scope.query)}`;
-    }
-  }
-
   /**
    * Navigates to a scope.
    *
@@ -80,10 +62,7 @@
   function go(event: MouseEvent, scope: Scope): void {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
-    selectScope(scope);
-    window.history.pushState({}, '', scopeHref(scope));
-    // Choosing a destination from the drawer dismisses it; on a wide screen this is a no-op.
-    setDrawerOpen(false);
+    navigateScope(scope);
   }
 
   function toggleFolder(id: string): void {

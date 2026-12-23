@@ -37,8 +37,6 @@
   import { nudgeSize } from './lib/prefs.svelte';
   import { refreshJob, resumeRefresh, startRefresh, stopPolling } from './lib/refresh.svelte';
 
-  let search = $state('');
-
   // `undefined` means closed; `null` means "create a new folder".
   let folderDialog = $state<CategoryNode | null | undefined>(undefined);
   /** `undefined` means closed; a feed node opens `#rd-feed-dialog` for it. */
@@ -86,6 +84,11 @@
    * reader means.
    */
   const anchorId = $derived(view.selectedEntryId ?? highlighted);
+
+  // Scope, filter and sort changes close the article. Clear its keyboard actions too.
+  $effect.pre(() => {
+    if (view.selectedEntryId === null) highlighted = null;
+  });
 
   /**
    * Reads the query string into a scope.
@@ -333,13 +336,6 @@
     await reloadEntries();
   }
 
-  function onSearchSubmit(query: string): void {
-    const scope: Scope = query ? { kind: 'search', query } : { kind: 'main' };
-    selectScope(scope);
-    const url = query ? `/?search=${encodeURIComponent(query)}` : '/';
-    window.history.pushState({}, '', url);
-  }
-
   function onRefresh(): void {
     // Enqueues the server-side job; the store polls it and guards against a second start.
     void startRefresh();
@@ -381,8 +377,6 @@
   <div class="rd-app" class:is-reading={isReading()} {@attach hotkey({ bindings, global: true })}>
     <TopBar
       bind:this={topBar}
-      bind:search
-      onSearch={onSearchSubmit}
       onRefresh={onRefresh}
       onShowShortcuts={() => (helpDialogOpen = true)}
       refreshing={refreshJob.running}

@@ -8,6 +8,7 @@
  */
 
 import { t, tf } from './i18n';
+import { setDrawerOpen } from './prefs.svelte';
 
 /** A slice of the corpus, mirroring the server's listing scopes. */
 export type Scope =
@@ -143,6 +144,33 @@ export function scopeParam(scope: Scope): string {
 /** The `id` query parameter, when the scope needs one. */
 export function scopeId(scope: Scope): string | undefined {
   return 'id' in scope ? scope.id : undefined;
+}
+
+export function scopeHref(scope: Scope): string {
+  switch (scope.kind) {
+    case 'main':
+      return '/';
+    case 'starred':
+      return '/?view=starred';
+    case 'category':
+      return `/?folder=${scope.id}`;
+    case 'feed':
+      return `/?feed=${scope.id}`;
+    case 'label':
+      return `/?label=${scope.id}`;
+    case 'search':
+      return `/?search=${encodeURIComponent(scope.query)}`;
+  }
+}
+
+/** Shared by the sidebar, search results and quick navigation. */
+export function navigateScope(scope: Scope): void {
+  const url = scopeHref(scope);
+  if (url !== window.location.pathname + window.location.search) {
+    window.history.pushState({}, '', url);
+  }
+  selectScope(scope);
+  setDrawerOpen(false);
 }
 
 export function selectScope(scope: Scope): void {

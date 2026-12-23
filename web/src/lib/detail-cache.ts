@@ -15,7 +15,7 @@ const TTL_MS = 5 * 60_000;
 const cache = new Map<string, { at: number; detail: EntryDetail }>();
 const inflight = new Map<string, Promise<EntryDetail | null>>();
 
-/** The cached detail for an article, or null. Refreshes the entry's place in the LRU order. */
+/** The cached detail for an article, or null. Rendering promotes it via storeDetail. */
 export function cachedDetail(id: string): EntryDetail | null {
   const hit = cache.get(id);
   if (!hit) return null;
@@ -23,14 +23,14 @@ export function cachedDetail(id: string): EntryDetail | null {
     cache.delete(id);
     return null;
   }
-  cache.delete(id);
-  cache.set(id, hit);
   return hit.detail;
 }
 
 export function storeDetail(id: string, detail: EntryDetail): void {
+  // Promoting a prefetched or revisited article must not extend its freshness.
+  const at = cache.get(id)?.at ?? Date.now();
   cache.delete(id);
-  cache.set(id, { at: Date.now(), detail });
+  cache.set(id, { at, detail });
   while (cache.size > MAX_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
@@ -44,8 +44,8 @@ export function inflightDetail(id: string): Promise<EntryDetail | null> | null {
 }
 
 /** Fetches an article into the cache without marking it read or touching the pane. */
-export function prefetchDetail(id: string | null, params: EntryListParams): void {
-  if (!id || cache.has(id) || inflight.has(id)) return;
+export function prefetchDetail(id: string, params: EntryListParams): void {
+  if (cachedDetail(id) || inflight.has(id)) return;
   const p = api
     .entry(id, params)
     .then((detail) => {

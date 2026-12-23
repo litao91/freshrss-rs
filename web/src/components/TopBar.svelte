@@ -19,21 +19,21 @@
     type ThemeName,
     type ThemePref,
   } from '../lib/prefs.svelte';
-  import { session, signOut } from '../lib/session.svelte';
+  import { session, signOut, tree } from '../lib/session.svelte';
+  import { navigateScope, view, type Scope } from '../lib/view.svelte';
+  import { formatCount } from '../lib/format';
   import { refreshJob } from '../lib/refresh.svelte';
 
   interface Props {
-    /** Current contents of `#rd-search`, bound so `/` can focus and fill it. */
-    search: string;
-    onSearch: (query: string) => void;
     onRefresh: () => void;
     onShowShortcuts: () => void;
     /** True while a refresh job is running; spins the icon. */
     refreshing: boolean;
   }
 
-  let { search = $bindable(''), onSearch, onRefresh, onShowShortcuts, refreshing }: Props = $props();
+  let { onRefresh, onShowShortcuts, refreshing }: Props = $props();
 
+  let search = $state('');
   let searchEl: HTMLInputElement | undefined = $state();
   let searchFocused = $state(false);
   let displayOpen = $state(false);
@@ -42,7 +42,45 @@
   let syntaxOpen = $state(false);
   let recent = $state<string[]>(readRecent());
   let suggestEl: HTMLDivElement | undefined = $state();
-  const suggestOpen = $derived(searchFocused && !search.trim() && recent.length > 0);
+  // Follow deep links, sidebar navigation and the browser's back/forward buttons.
+  $effect.pre(() => {
+    search = view.scope.kind === 'search' ? view.scope.query : '';
+    searchFocused = false;
+  });
+
+  type Destination = Extract<Scope, { id: string }>;
+  const icons = { category: 'ri-folder-line', feed: 'ri-rss-line', label: 'ri-price-tag-3-line' };
+
+  function fold(text: string): string {
+    return text.toLocaleLowerCase(prefs.language).normalize('NFD').replace(/\p{M}/gu, '');
+  }
+
+  // Index only when the user first types. Reuse folded names between keystrokes.
+  const destinations = $derived.by(() => {
+    const list: { scope: Destination; key: string; unread: number }[] = [];
+    function add(kind: Destination['kind'], { id, name, unread }: { id: string; name: string; unread: number }) {
+      list.push({ scope: { kind, id, name }, key: fold(name), unread });
+    }
+    for (const folder of tree.data?.categories ?? []) {
+      add('category', folder);
+      for (const feed of folder.feeds) add('feed', feed);
+    }
+    for (const feed of tree.data?.orphans ?? []) add('feed', feed);
+    for (const label of tree.data?.counts.labels ?? []) add('label', label);
+    return list;
+  });
+  const query = $derived(search.trim());
+  const matches = $derived.by(() => {
+    if (!searchFocused || !query) return [];
+    const term = fold(query);
+    const hits = [];
+    for (const dest of destinations) {
+      if (dest.key.includes(term)) hits.push(dest);
+      if (hits.length === 5) break;
+    }
+    return hits;
+  });
+  const suggestOpen = $derived(searchFocused && (query ? matches.length > 0 : recent.length > 0));
 
   // Derived rather than plain constants: the labels go through `t()`, so they have to re-render
   // when the language changes.
@@ -63,6 +101,7 @@
   export function focusSearch(): void {
     searchEl?.focus();
     searchEl?.select();
+    searchFocused = true;
   }
 
   /**
@@ -90,20 +129,25 @@
     else displayOpen = false;
   }
 
-  function submitSearch(event: Event): void {
-    event.preventDefault();
-    const query = search.trim();
-    rememberRecent(query);
-    onSearch(query);
-    if (isNarrow()) searchEl?.blur();
+  function goTo(scope: Scope): void {
+    searchFocused = false;
+    navigateScope(scope);
+    searchEl?.blur();
     closeMenus();
   }
 
-  /** The clear button empties the box and returns to the main stream, then keeps focus in the field. */
+  function submitSearch(event: Event): void {
+    event.preventDefault();
+    rememberRecent(query);
+    goTo(query ? { kind: 'search', query } : { kind: 'main' });
+  }
+
   function clearSearch(): void {
     search = '';
-    onSearch('');
+    // Clearing a draft should keep the current feed and its scroll position.
+    if (view.scope.kind === 'search') navigateScope({ kind: 'main' });
     searchEl?.focus();
+    searchFocused = true;
   }
 
   // Recent queries, kept locally so the box offers them back on focus.
@@ -129,14 +173,6 @@
     }
   }
 
-  function pickRecent(query: string): void {
-    search = query;
-    onSearch(query);
-    if (isNarrow()) searchEl?.blur();
-    searchFocused = false;
-    closeMenus();
-  }
-
   function clearRecent(): void {
     recent = [];
     try {
@@ -158,7 +194,16 @@
   }
 
   function onSearchKeydown(event: KeyboardEvent): void {
-    if (event.key === 'ArrowDown' && suggestOpen) {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (suggestOpen) searchFocused = false;
+      else {
+        search = view.scope.kind === 'search' ? view.scope.query : '';
+        searchEl?.blur();
+      }
+    } else if (event.key === 'ArrowDown' && suggestOpen) {
       event.preventDefault();
       focusOption(0);
     }
@@ -249,6 +294,7 @@
       bind:this={searchEl}
       bind:value={search}
       onfocus={() => (searchFocused = true)}
+      oninput={() => (searchFocused = true)}
       onkeydown={onSearchKeydown}
       role="combobox"
       aria-expanded={suggestOpen}
@@ -269,32 +315,64 @@
         id="rd-search-suggest"
         role="listbox"
         tabindex="-1"
-        aria-label={t('search.recent')}
+        aria-label={query ? t('search.jump') : t('search.recent')}
         bind:this={suggestEl}
         onkeydown={onSuggestKeydown}
       >
-        <p class="rd-menu-label">{t('search.recent')}</p>
-        {#each recent as q (q)}
+        {#if query}
+          <p class="rd-menu-label">{t('search.jump')}</p>
+          {#each matches as { scope, unread } (scope.kind + scope.id)}
+            <button
+              class="rd-menu-item"
+              type="button"
+              role="option"
+              aria-selected="false"
+              onmousedown={(e) => e.preventDefault()}
+              onclick={() => goTo(scope)}
+            >
+              <i class={icons[scope.kind]} aria-hidden="true"></i>
+              <span class="rd-tree-label">{scope.name}</span>
+              <span class="rd-hint">{t(`search.${scope.kind}`)}</span>
+              {#if unread}
+                <span class="rd-count" aria-label={tf('nav.unreadCount', { n: unread })}>{formatCount(unread)}</span>
+              {/if}
+            </button>
+          {/each}
           <button
-            class="rd-menu-item"
-            type="button"
+            class="rd-menu-item rd-search-submit"
+            type="submit"
             role="option"
             aria-selected="false"
             onmousedown={(e) => e.preventDefault()}
-            onclick={() => pickRecent(q)}
           >
-            <i class="ri-history-line" aria-hidden="true"></i>
-            {q}
+            <i class="ri-search-line" aria-hidden="true"></i>
+            <span class="rd-tree-label">{tf('search.articles', { q: query })}</span>
+            <kbd aria-hidden="true">↵</kbd>
           </button>
-        {/each}
-        <button
-          class="rd-search-suggest-clear"
-          type="button"
-          onmousedown={(e) => e.preventDefault()}
-          onclick={clearRecent}
-        >
-          {t('search.clearRecent')}
-        </button>
+        {:else}
+          <p class="rd-menu-label">{t('search.recent')}</p>
+          {#each recent as q (q)}
+            <button
+              class="rd-menu-item"
+              type="button"
+              role="option"
+              aria-selected="false"
+              onmousedown={(e) => e.preventDefault()}
+              onclick={() => goTo({ kind: 'search', query: q })}
+            >
+              <i class="ri-history-line" aria-hidden="true"></i>
+              {q}
+            </button>
+          {/each}
+          <button
+            class="rd-search-suggest-clear"
+            type="button"
+            onmousedown={(e) => e.preventDefault()}
+            onclick={clearRecent}
+          >
+            {t('search.clearRecent')}
+          </button>
+        {/if}
       </div>
     {/if}
   </form>
