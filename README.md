@@ -36,6 +36,11 @@ Other subcommands: `freshrss-rs migrate` (apply schema migrations and exit),
 `freshrss-rs create-user` (add an account from the shell), `freshrss-rs refresh` (refresh due feeds
 now), `freshrss-rs parse <url|file>` (run one feed through the parser and print what came out).
 
+The reader ships a subset of Remix Icon. After adding an icon, use its full `ri-*` class
+name in a Svelte or TypeScript file and run `python3 tools/gen-icons.py` with `fonttools` and
+`brotli` installed. Include the regenerated `web/src/icons.css` and `web/src/icons.woff2` in the change.
+Normal builds use the checked-in subset.
+
 ## Configuration
 
 Copy `config.example.toml` to `config.toml`, or point `FRESHRSS_CONFIG` at a file. Every key can
@@ -223,9 +228,9 @@ the `Fetcher` trait rather than the network.
 
 The first browser command drives the built reader in a real Chromium: sign-in, the first page,
 windowed scrolling with a no-duplicate-rows assertion, opening an article, `j k s m u b / Escape`,
-sorting, searching, mark-all-read and all four themes — 68 checks, and it fails on any console
-error. It needs a running server with a user that has some articles; `scripts/seed-demo.sql`
-produces one against a scratch database. The second points the same browser at the anchored
+sorting, searching, mark-all-read and all four themes. It checks for duplicate requests, verifies
+the unread count through cached navigation and fails on console errors. Run it against a scratch
+database with a user and articles from `scripts/seed-demo.sql`. The second command checks the anchored
 mark-read gestures — the two shortcuts, the toolbar and right-click menus and the reading pane's
 buttons — including that a mark reaches articles outside the rendered window, which is the whole
 reason the anchor is resolved server-side: 35 checks. The third holds a listing's second page in

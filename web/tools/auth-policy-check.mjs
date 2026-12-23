@@ -6,8 +6,6 @@
  * The first base must be a closed server, the second an open one.
  */
 import { chromium } from 'playwright-core';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 
 const CLOSED = process.argv[2] ?? 'http://127.0.0.1:8097';
 const OPEN = process.argv[3] ?? 'http://127.0.0.1:8099';
@@ -15,7 +13,6 @@ const USER = process.argv[4] ?? 'operator';
 const PASSWORD = process.argv[5] ?? 'correct-horse-battery';
 
 const browser = await chromium.launch({
-  executablePath: join(homedir(), '.cache/ms-playwright/chromium-1228/chrome-linux64/chrome'),
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });
 const failures = [];

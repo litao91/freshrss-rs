@@ -24,6 +24,7 @@ export function toDate(seconds: number): Date {
 
 const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const SHORT_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const YEAR_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const FULL_FMT = new Intl.DateTimeFormat(undefined, {
   weekday: 'long',
   year: 'numeric',
@@ -32,11 +33,6 @@ const FULL_FMT = new Intl.DateTimeFormat(undefined, {
   hour: 'numeric',
   minute: '2-digit',
 });
-
-function startOfToday(): Date {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-}
 
 function isSameDay(a: Date, b: Date): boolean {
   return (
@@ -57,15 +53,13 @@ export function formatListTime(seconds: number): string {
   const now = new Date();
   if (isSameDay(date, now)) return TIME_FMT.format(date);
 
-  const yesterday = new Date(startOfToday());
+  const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   if (isSameDay(date, yesterday)) return 'Yesterday';
 
   // Within the current year the month and day are enough; across years, add the year.
   if (date.getFullYear() === now.getFullYear()) return SHORT_DATE_FMT.format(date);
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(
-    date,
-  );
+  return YEAR_DATE_FMT.format(date);
 }
 
 /** The full timestamp for `.rd-article-byline`. */

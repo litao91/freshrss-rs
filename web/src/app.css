@@ -8,6 +8,7 @@
  */
 
 @import './fonts.css';
+@import './icons.css';
 
 /* ==========================================================================
    1. Theme tokens
@@ -129,16 +130,17 @@ html[data-theme='kanagawa'],
 
   /* Comfortable ("rahat") is the default; [data-rd-density="sikisik"] tightens these. */
   --rd-item-py: 0.75rem;
-  --rd-item-px: 0.9rem;
+  --rd-item-px: 1.25rem;
   --rd-item-gap: 0.3rem;
-  --rd-tree-py: 0.34rem;
+  --rd-tree-py: 0.43rem;
 
   /* One row, exactly: the vertical padding, the three fixed line boxes (meta, title, summary) and
      the hairline under it. `VirtualList` needs a row height as a number and reads this back off a
      probe element, so the CSS stays the one place that says what a row is; compact density shrinks
      it through the padding and gap above. */
+  --rd-summary-h: calc(1.15rem + var(--rd-item-gap));
   --rd-item-h: calc(
-    2 * var(--rd-item-py) + 1.05rem + 1.35rem + 1.15rem + 2 * var(--rd-item-gap) + 1px
+    2 * var(--rd-item-py) + 1.05rem + 1.35rem + var(--rd-summary-h) + var(--rd-item-gap) + 1px
   );
 
   /* Layered shadows: a tight contact shadow plus a wider ambient one reads as a surface lifted off
@@ -500,16 +502,18 @@ video {
 
 /* Sidebar undocked (b / the dock button). */
 html[data-rd-nav='kapali'] .rd-app {
-  grid-template-columns: 0 var(--rd-list-w) minmax(0, 1fr);
+  --rd-nav-w: 0px;
 }
 
-html[data-rd-nav='kapali'] .rd-nav {
-  display: none;
-}
+@media (width > 900px) {
+  html[data-rd-nav='kapali'] .rd-nav {
+    display: none;
+  }
 
-/* Focus mode hides the list while reading (f). */
-html[data-rd-focus='acik'] .rd-app.is-reading {
-  grid-template-columns: var(--rd-nav-w) 0 minmax(0, 1fr);
+  /* Focus mode hides the list while reading (f). */
+  html[data-rd-focus='acik'] .rd-app.is-reading {
+    grid-template-columns: var(--rd-nav-w) 0 minmax(0, 1fr);
+  }
 }
 
 html[data-rd-focus='acik'] .rd-app.is-reading .rd-list {
@@ -812,10 +816,6 @@ select.rd-input {
   animation: rd-star-pop var(--rd-ease-spring);
 }
 
-.rd-star[aria-pressed='true'] i::before {
-  content: '\f186'; /* ri-star-fill */
-}
-
 .rd-dot {
   display: inline-block;
   width: 0.45rem;
@@ -843,6 +843,7 @@ select.rd-input {
 }
 
 .rd-brand {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -882,7 +883,8 @@ select.rd-input {
   align-items: center;
   flex: 1 1 auto;
   max-width: 34rem;
-  margin-inline: auto;
+  margin-inline: auto 0;
+  min-width: 0;
 }
 
 .rd-search > i {
@@ -1237,6 +1239,8 @@ i.is-spinning,
 }
 
 .rd-add {
+  min-height: 2.5rem;
+  box-shadow: var(--rd-shadow-1);
   justify-content: center;
   width: 100%;
 }
@@ -1283,7 +1287,7 @@ i.is-spinning,
   padding: var(--rd-tree-py) 0.5rem;
   border-radius: var(--rd-radius-sm);
   color: var(--fd-ink-2);
-  font-size: 0.855rem;
+  font-size: 0.9rem;
   text-decoration: none;
   min-width: 0;
   transition:
@@ -1433,6 +1437,7 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
    ========================================================================== */
 
 .rd-list {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1444,8 +1449,8 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
 .rd-list-head {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  padding: 0.6rem 0.75rem;
+  gap: 0.55rem;
+  padding: 0.65rem var(--rd-item-px) 0.85rem;
   border-bottom: 1px solid var(--fd-line);
   background: var(--fd-bg);
 }
@@ -1458,9 +1463,9 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
 }
 
 .rd-list-title {
-  font-size: 1.02rem;
+  font-size: 1.35rem;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1469,16 +1474,22 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
 .rd-list-tools {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.65rem;
   flex-wrap: wrap;
 }
 
-.rd-list-tools > .rd-btn {
+.rd-list-title-row > .rd-btn {
+  flex: none;
   margin-left: auto;
+}
+
+.rd-list-title-row .rd-mark-menu {
+  padding-inline: 0.5rem;
 }
 
 .rd-list-body {
   flex: 1 1 auto;
+  background-color: var(--fd-surface);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1535,7 +1546,24 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
   background: var(--fd-accent);
 }
 
+/* Extend the hit area through the feed tile and padding. The two sibling actions sit above it. */
+.rd-item-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.rd-item .rd-star {
+  position: relative;
+  width: 2.2rem;
+  height: 2.2rem;
+  font-size: 1.1rem;
+}
+
 .rd-item-btn {
+  height: 100%;
+  overflow: clip;
+  overflow-clip-margin: 3px;
   display: flex;
   flex-direction: column;
   gap: var(--rd-item-gap);
@@ -1553,9 +1581,10 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
   align-items: center;
   gap: 0.35rem;
   min-width: 0;
+  flex: none;
   height: 1.05rem;
   color: var(--fd-muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 
 .rd-item-feed {
@@ -1595,10 +1624,9 @@ img.rd-item-media {
 
 .rd-item-title {
   color: var(--fd-ink);
-  font-size: 0.925rem;
-  font-weight: 600;
-  /* One line, always. Two was the first casualty of windowing: a row that grows to fit its title
-     is a row whose position the list cannot compute. */
+  font-size: 1.0625rem;
+  font-weight: 650;
+  flex: none;
   height: 1.35rem;
   line-height: 1.35rem;
   white-space: nowrap;
@@ -1613,8 +1641,8 @@ img.rd-item-media {
 
 .rd-item-summary {
   color: var(--fd-muted);
-  font-size: 0.8125rem;
-  /* Present on every row, empty or not, at exactly one line: see the note in `EntryList`. */
+  font-size: 0.9rem;
+  flex: none;
   height: 1.15rem;
   line-height: 1.15rem;
   white-space: nowrap;
@@ -1651,15 +1679,10 @@ img.rd-item-media {
 
 /* Compact density ("sikisik"). */
 html[data-rd-density='sikisik'] {
-  --rd-item-py: 0.42rem;
+  --rd-summary-h: 0px;
+  --rd-item-py: 0.5rem;
   --rd-item-gap: 0.15rem;
   --rd-tree-py: 0.22rem;
-}
-
-/* Compact hides the summary's text but keeps its line box: the row height is arithmetic now, and
-   a row that shrank when its summary vanished would put every row below it in the wrong place. */
-html[data-rd-density='sikisik'] .rd-item-summary {
-  visibility: hidden;
 }
 
 /* The import drop zone. The dashed box, the drag highlight and the picked-file list are
@@ -1689,6 +1712,7 @@ html[data-rd-density='sikisik'] .rd-item-summary {
 
 .rd-read-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.2rem;
   padding: 0.3rem 0.6rem;
@@ -2496,83 +2520,138 @@ kbd {
    ========================================================================== */
 
 .rd-auth {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   min-height: 100dvh;
-  padding: 1.5rem;
-  background-color: var(--fd-bg);
-  /* Two warm accent lights bleeding in from opposite corners over the paper grain: the sign-in is
-     the reader's front door, and it should feel like the same room as the reading surface. */
-  background-image: var(--rd-grain),
-    radial-gradient(70% 55% at 50% -12%, color-mix(in srgb, var(--fd-accent) 13%, transparent), transparent 70%),
-    radial-gradient(55% 45% at 108% 112%, color-mix(in srgb, var(--fd-accent) 9%, transparent), transparent 70%);
+  padding: clamp(1rem, 4vh, 3rem) 1rem;
+  background: var(--rd-grain), var(--fd-bg);
+}
+
+.rd-auth-panel {
+  width: min(27.5rem, 100%);
+  min-width: 0;
 }
 
 .rd-auth-card {
-  width: min(23rem, 100%);
-  padding: 1.9rem 1.75rem;
+  --auth-pad: clamp(1.25rem, 7vw, 2.5rem);
+  padding: 0 var(--auth-pad) 1.6rem;
   border: 1px solid var(--fd-line);
-  border-radius: var(--rd-radius-lg);
+  border-radius: 1.25rem;
   background: var(--fd-surface);
-  box-shadow: var(--rd-shadow-3);
+  box-shadow: 0 16px 48px rgb(56 33 14 / 0.09), var(--rd-shadow-1);
+  overflow: hidden;
   animation: rd-auth-in var(--rd-ease-out);
+}
+
+.rd-auth-landscape {
+  margin: 0 calc(-1 * var(--auth-pad)) 1.5rem;
+  aspect-ratio: 480 / 152;
+  background: var(--rd-grain), url('./coast.svg') center / cover;
+}
+
+html[data-bs-theme='dark'] .rd-auth-landscape {
+  filter: brightness(0.76);
 }
 
 .rd-auth-brand {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  margin-bottom: 1.25rem;
+  gap: 0.6rem;
+  margin-bottom: 1.4rem;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.035em;
 }
 
 .rd-auth-brand .brand-mark {
-  width: 1.5rem;
-  height: 1.72rem;
-}
-
-.rd-auth-brand span {
-  font-size: 1.2rem;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  width: 1.7rem;
+  height: 2rem;
 }
 
 .rd-auth-card h1 {
-  margin-bottom: 0.3rem;
-  font-size: 1.1rem;
-  font-weight: 700;
+  font: bold 2rem/1.2 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.035em;
+  text-align: center;
 }
 
 .rd-auth-lead {
-  margin-bottom: 1.1rem;
+  margin: 0.35rem 0 1.4rem;
   color: var(--fd-muted);
-  font-size: 0.855rem;
+  text-align: center;
 }
 
 .rd-auth-form {
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 1rem;
 }
 
-.rd-auth-form .rd-input {
-  padding: 0.55rem 0.75rem;
-  font-size: 0.95rem;
+.rd-auth-form .rd-label {
+  color: var(--fd-ink-2);
+  font-size: 0.9rem;
+}
+
+.rd-auth-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.rd-auth-field > i {
+  position: absolute;
+  left: 0.9rem;
+  color: var(--fd-muted);
+  pointer-events: none;
+  font-size: 1.1rem;
+}
+
+.rd-auth-field .rd-input {
+  padding: 0.65rem 0.75rem 0.65rem 2.65rem;
+  border-color: color-mix(in srgb, var(--fd-field) 60%, var(--fd-line));
+  background: color-mix(in srgb, var(--fd-surface), white 38%);
+  font-size: 1rem;
+}
+
+html[data-bs-theme='dark'] .rd-auth-field .rd-input {
+  background: var(--fd-bg);
+}
+
+.rd-auth-field .rd-input:focus {
+  border-color: var(--fd-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fd-accent) 18%, transparent);
+}
+
+#auth-password {
+  padding-right: 3rem;
+}
+
+.rd-auth-field button {
+  position: absolute;
+  right: 0.15rem;
+  width: 2.6rem;
+  height: 2.6rem;
+  color: var(--fd-muted);
 }
 
 .rd-auth-form .rd-btn--primary {
   justify-content: center;
-  width: 100%;
-  margin-top: 0.25rem;
-  padding: 0.6rem 0.8rem;
+  gap: 0.6rem;
+  margin-top: 0.35rem;
+  min-height: 3rem;
+  font-size: 1rem;
+  font-weight: 600;
+  box-shadow: var(--rd-shadow-1);
 }
 
 .rd-auth-switch {
-  margin-top: 1rem;
+  border-top: 1px solid var(--fd-line);
+  margin-top: 1.5rem;
+  padding-top: 1.1rem;
   color: var(--fd-muted);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   text-align: center;
+  text-wrap: balance;
 }
 
 .rd-auth-switch button {
@@ -2583,6 +2662,17 @@ kbd {
   font: inherit;
   cursor: pointer;
   text-decoration: underline;
+}
+
+@media (max-height: 740px) {
+  .rd-auth-brand {
+    margin-bottom: 0.75rem;
+  }
+
+  .rd-auth-landscape {
+    max-height: 14vh;
+    margin-bottom: 1rem;
+  }
 }
 
 /* ==========================================================================
@@ -3088,13 +3178,6 @@ kbd {
    12d. Entrance & feedback motion
    ========================================================================== */
 
-/* Panes resize rather than snap when an article opens/closes or the sidebar/focus toggles: the
-   grid tracks interpolate, so the reader glides between layouts. Track animation is compositor
-   friendly and the windowed list only depends on row heights, which never change here. */
-.rd-app {
-  transition: grid-template-columns var(--rd-ease-out);
-}
-
 /* The list heading crossfades/slides when the scope changes (keyed in EntryList). */
 .rd-list-title {
   animation: rd-title-in var(--rd-ease-out);
@@ -3227,7 +3310,7 @@ dialog::backdrop {
   flex: 0 0 auto;
   width: 2.2rem;
   height: 2.2rem;
-  margin: 0.15rem 0.55rem 0 0;
+  margin: 0.15rem 0.75rem 0 0;
   border-radius: var(--rd-radius-sm);
   background: var(--fd-side);
 }
@@ -3353,9 +3436,7 @@ dialog::backdrop {
 
 @media (max-width: 900px) {
   .rd-app,
-  .rd-app:not(.is-reading),
-  html[data-rd-nav='kapali'] .rd-app,
-  html[data-rd-focus='acik'] .rd-app.is-reading {
+  .rd-app:not(.is-reading) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--rd-top-h) minmax(0, 1fr);
     grid-template-areas:
@@ -3372,6 +3453,7 @@ dialog::backdrop {
     width: min(19rem, 85vw);
     display: flex;
     transform: translateX(-102%);
+    visibility: hidden;
     /* Repeats the fade list from section 4: this rule comes later in the source and `transition`
        replaces wholesale, so without it the drawer would slide but never fade with the theme. */
     transition:
@@ -3381,6 +3463,7 @@ dialog::backdrop {
   }
 
   html[data-rd-drawer='acik'] .rd-nav {
+    visibility: visible;
     transform: none;
   }
 
@@ -3436,7 +3519,6 @@ dialog::backdrop {
      spacer that only exists to push the two groups apart on a wide screen, so every action stays
      visible and tappable. */
   .rd-read-bar {
-    flex-wrap: wrap;
     gap: 0.15rem;
     padding: 0.35rem 0.5rem;
   }
@@ -3458,45 +3540,143 @@ dialog::backdrop {
   }
 }
 
-/* Five controls fit on one row down to about 700px; below that the wrap orphans the two buttons on
-   a row of their own with the left half of it empty. Two rows instead, placed by child order the
-   way `.rd-list-tools > .rd-btn` already leans on it: the show filter keeps the left of the first
-   row with the direction toggle and the two buttons after it, and the sort group — the widest of
-   the five, and the one a squeezed column would wrap inside itself — takes the second row at full
-   width, starting in the same column as the show filter above it. */
-@media (max-width: 700px) {
+/* The list can be a narrow column even on a wide display. Keep the filter and
+   direction together and give the translated sort labels a full row. */
+@container (max-width: 36rem) {
+  .rd-list-head,
+  .rd-item {
+    --rd-item-px: 0.75rem;
+  }
+
+  .rd-list-head {
+    padding-block: 0.45rem 0.6rem;
+  }
+
+  .rd-list-title {
+    font-size: 1.125rem;
+  }
+
+  .rd-list-title-row > .rd-btn {
+    padding-inline: 0.5rem;
+  }
+
   .rd-list-tools {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    align-items: center;
-    gap: 0.35rem;
+    grid-template-columns: 1fr auto;
+    gap: 0.4rem;
+    --btn-group-btn-padding: 0.3rem 0.45rem;
   }
-  .rd-list-tools > :nth-child(1) {
-    grid-area: 1 / 1;
-    justify-self: start;
+
+  .rd-sort {
+    order: 1;
+    grid-column: 1 / -1;
   }
-  .rd-list-tools > :nth-child(3) {
-    grid-area: 1 / 2;
-    justify-self: end;
+
+  .rd-list-tools [role='radiogroup'] {
+    flex: 1;
   }
-  .rd-list-tools > .rd-btn {
-    grid-area: 1 / 3;
-    justify-self: end;
-    margin-left: 0;
+
+  .rd-list-tools button {
+    flex: 1 0 auto;
+    justify-content: center;
   }
-  .rd-list-tools .rd-mark-menu {
-    grid-area: 1 / 4;
-    justify-self: end;
+
+  .rd-item-avatar {
+    width: 1.75rem;
+    height: 1.75rem;
+    margin-right: 0.5rem;
+    font-size: 0.85rem;
   }
-  .rd-list-tools > :nth-child(2) {
-    grid-area: 2 / 1 / 2 / 5;
-    justify-self: start;
+
+  .rd-item-title {
+    font-size: 1rem;
+  }
+
+  /* A long headline takes the preview line. The row height stays fixed for windowing. */
+  html[data-rd-density='rahat'] .rd-item-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .rd-item .rd-star {
+    position: absolute;
+    right: 0.3rem;
+    top: 0.5rem;
+  }
+
+  .rd-item .rd-read-toggle {
+    top: auto;
+    bottom: 0.5rem;
+  }
+
+  .rd-item {
+    padding-right: 2.85rem;
+  }
+
+  html[data-rd-density='sikisik'] .rd-item {
+    padding-right: 4.8rem;
+  }
+
+  html[data-rd-density='sikisik'] .rd-star:not(.rd-read-toggle) {
+    right: 2.5rem;
+  }
+
+  html[data-rd-density='sikisik'] .rd-item .rd-star {
+    top: 50%;
+    transform: translateY(-50%);
   }
 }
 
-@media (max-width: 620px) {
-  .rd-list-tools > .rd-btn span {
+@container (max-width: 25rem) {
+  .rd-list-title-row > .rd-btn span {
     display: none;
+  }
+
+  .rd-list-title-row > .rd-btn {
+    font-size: 1.1rem;
+  }
+}
+
+@media (max-width: 540px) {
+  .rd-top {
+    gap: 0.15rem;
+    padding-inline: 0.4rem;
+  }
+
+  .rd-top-actions {
+    gap: 0;
+    padding-left: 0;
+    border: 0;
+  }
+
+  .rd-brand,
+  .rd-search-hint,
+  .rd-hide-touch {
+    display: none;
+  }
+
+  .rd-search input {
+    font-size: 1rem;
+  }
+
+  .rd-search input:placeholder-shown {
+    padding-right: 0.4rem;
+  }
+
+  .rd-top:has(.rd-search:focus-within) .rd-top-actions {
+    display: none;
+  }
+
+  .rd-refresh-chip {
+    position: absolute;
+    top: 100%;
+    right: 0.5rem;
+    z-index: 5;
+    pointer-events: none;
   }
 }
 

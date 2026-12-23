@@ -16,6 +16,7 @@
  * new" happens.
  */
 
+import { SvelteMap } from 'svelte/reactivity';
 import {
   api,
   type Direction,
@@ -42,6 +43,18 @@ export const entries = $state({
   loadingMore: false,
   error: null as string | null,
 });
+
+// The list is replaced or appended to, never reordered in place. Index each page once so
+// navigation and row actions stay independent of how far the reader has scrolled.
+const positions = new SvelteMap<string, number>();
+
+export function entryIndex(id: string | null): number {
+  return id === null ? -1 : (positions.get(id) ?? -1);
+}
+
+export function entryById(id: string): EntrySummary | undefined {
+  return entries.items[entryIndex(id)];
+}
 
 let controller: AbortController | null = null;
 
@@ -75,6 +88,8 @@ export async function reload(): Promise<void> {
   controller = new AbortController();
   const mine = ++generation;
 
+  moreInFlight = null;
+  entries.loadingMore = false;
   entries.loading = true;
   entries.error = null;
   entries.cursor = null;
@@ -87,6 +102,7 @@ export async function reload(): Promise<void> {
   } catch (err) {
     if (mine !== generation || isAbort(err)) return;
     entries.error = message(err);
+    positions.clear();
     entries.items = [];
     entries.hasMore = false;
   } finally {
@@ -109,8 +125,12 @@ export function loadMore(): Promise<void> {
   if (moreInFlight) return moreInFlight;
   const cursor = entries.cursor;
   if (!entries.hasMore || entries.loading || cursor === null) return Promise.resolve();
+  const mine = generation;
   moreInFlight = appendPage(cursor).finally(() => {
-    moreInFlight = null;
+    if (mine === generation) {
+      moreInFlight = null;
+      entries.loadingMore = false;
+    }
   });
   return moreInFlight;
 }
@@ -119,35 +139,29 @@ async function appendPage(cursor: string): Promise<void> {
   const mine = generation;
   entries.loadingMore = true;
   try {
-    const page = await api.entries({
-      ...listParams(),
-      cursor,
-      // The fence comes from the first page, not from now.
-      id_max: entries.idMax ?? undefined,
-    });
+    const page = await api.entries(
+      { ...listParams(), cursor, id_max: entries.idMax ?? undefined },
+      controller?.signal,
+    );
     if (mine !== generation) return;
     apply(page, true);
   } catch (err) {
     if (mine !== generation || isAbort(err)) return;
     notifyError(message(err));
-  } finally {
-    // Unconditional, unlike the two guards above: a page lands or it does not, and the spinner says
-    // which. Only one request is ever in flight, so a stale answer cannot be clearing a newer
-    // listing's flag — and leaving it up is what a reader who changed scope mid-fetch would see.
-    entries.loadingMore = false;
   }
 }
 
 function apply(page: EntryPage, append: boolean): void {
-  if (append) {
-    // A row can appear twice if the fence is not honoured; dropping the repeat costs nothing and keeps
-    // the Svelte `{#each}` keys unique, which a duplicate would break.
-    const have = new Set(entries.items.map((e) => e.id));
-    entries.items = [...entries.items, ...page.items.filter((e) => !have.has(e.id))];
-  } else {
-    entries.items = page.items;
+  if (!append) {
+    positions.clear();
+    entries.items = [];
     entries.idMax = page.id_max;
     entries.unreadInScope = page.unread_in_scope;
+  }
+  for (const item of page.items) {
+    if (positions.has(item.id)) continue;
+    positions.set(item.id, entries.items.length);
+    entries.items.push(item);
   }
   entries.cursor = page.cursor;
   entries.hasMore = page.has_more;
@@ -168,13 +182,21 @@ export function isEmpty(): boolean {
  * scroll position.
  */
 export async function setRead(ids: string[], read: boolean): Promise<void> {
-  const changed = patch(ids, (e) => (e.is_read = read));
+  const changed: EntrySummary[] = [];
+  patch(ids, (entry) => {
+    if (entry.is_read === read) return;
+    changed.push(entry);
+    entry.is_read = read;
+  });
+  const mine = generation;
   try {
     await (read ? api.markRead(ids) : api.markUnread(ids));
-    if (read) entries.unreadInScope = Math.max(0, entries.unreadInScope - changed);
+    if (mine === generation) {
+      entries.unreadInScope = Math.max(0, entries.unreadInScope + (read ? -changed.length : changed.length));
+    }
     scheduleTreeSync();
   } catch (err) {
-    patch(ids, (e) => (e.is_read = !read));
+    for (const entry of changed) entry.is_read = !read;
     notifyError(message(err));
   }
 }
@@ -242,7 +264,7 @@ export async function markReadFrom(anchor: string, direction: Direction): Promis
       anchor,
       direction,
     });
-    const at = entries.items.findIndex((e) => e.id === anchor);
+    const at = entryIndex(anchor);
     if (at < 0) {
       // A deep link into the reading pane can anchor on an article this listing never loaded, and
       // then there is no local way to tell which side of it a row falls. The server has just
@@ -268,22 +290,16 @@ export async function markReadFrom(anchor: string, direction: Direction): Promis
   }
 }
 
-/** Applies `change` to every loaded row with one of these ids, and reports how many it touched. */
-function patch(ids: string[], change: (entry: EntrySummary) => void): number {
-  const wanted = new Set(ids);
-  let touched = 0;
-  for (const entry of entries.items) {
-    if (wanted.has(entry.id)) {
-      change(entry);
-      touched += 1;
-    }
+function patch(ids: string[], change: (entry: EntrySummary) => void): void {
+  for (const id of ids) {
+    const entry = entryById(id);
+    if (entry) change(entry);
   }
-  return touched;
 }
 
 /** Replaces one row's labels, after a successful add or remove. */
 export function setLabels(id: string, labels: { id: string; name: string }[]): void {
-  const entry = entries.items.find((e) => e.id === id);
+  const entry = entryById(id);
   if (entry) entry.labels = labels;
   // The sidebar's label badges count labelled unread articles, so they move with this too.
   scheduleTreeSync();

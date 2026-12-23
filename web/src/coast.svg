@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 152">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#ffe1b8"/>
+      <stop offset="1" stop-color="#fff3d7"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#f3b17d"/>
+      <stop offset="1" stop-color="#d57550"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-3 13 1-1-3 9 2-1-4 9 3-1-5 10 7-2v7h4v-7l7 2-5-10 3 1-4-9 2 1-3-9 1 1Z"/>
+    <path id="gull" d="M0 0q6 0 8 3Q11-2 18-2q-7 2-10 8Q6 2 0 0"/>
+  </defs>
+
+  <path fill="url(#sky)" d="M0 0h480v102H0z"/>
+  <circle cx="147" cy="73" r="39" fill="#ec713b"/>
+  <path fill="#fff4da" d="M0 32h31q9-11 21-6 5-4 12 3 14-1 20 6l47 2H0zm55 24h32q6-9 19-6 11-7 24 3l35 3H55zm220-22 34-3q9-11 22-6l9-7 21 10 22 6zm130 15 30-4q11-7 22-4 6-8 23-6v14z"/>
+  <path fill="#f6bc88" d="M0 58l51 8 20-9 7 2 15 10 23 8 14 8 22 3 21 8 32-13 11-1 12-9 17-4 11-7 12 5 20 2 18 10 45 4v23H0z"/>
+  <path fill="#df8254" d="m0 51 17 5 19 10 28 4 30 14 16 1 30 14h69l33-12 24-3 25-13 8 2 18-6 41 19v19H0z"/>
+  <path fill="#a4543c" d="m0 68 30 6 18 10 26 3 31 13h141l43-10 31-13 36 15v16H0z"/>
+  <path fill="url(#sea)" d="M0 100h480v52H0z"/>
+  <path fill="#ffe6ad" d="M109 101h92l-53 2 28 1-64 2 40 2-24 2 47 2-73 1 54 2-3 2 42 1-75 2 46 3-55 3 42 1-14 3 37 1-62 2 30 2-43 2 57 2-24 3 24 2-81 3 61 2-11 3h36l34-5-19-2 19-4-30-1 17-3-22-4 26-4-17-2 20-3-9-3 31-1-32-5 10-2-21-4 32-3-57-1z"/>
+  <path fill="none" stroke="#ffdda8" stroke-linecap="round" d="M54 105h31m-12 3h35m109-5h45m-25 4h38m-68 6h22M75 119h40m-31 3h10m108 2h49m-42 5h11m-19 5h26m-12 8h52M45 131h46m-5 10h25"/>
+  <g fill="#65382e">
+    <use href="#gull" transform="translate(202 45) rotate(-9)"/>
+    <use href="#gull" transform="translate(230 31) scale(.7)"/>
+    <use href="#gull" transform="translate(240 53) rotate(12) scale(.5)"/>
+  </g>
+  <path fill="#fff6d5" d="m221 115 8-14v14zm10-10 5 10h-5z"/>
+  <path fill="#743c2d" d="M219 116h19l-4 3h-12z"/>
+
+  <!-- Lighthouse, keeper's cottage and headland -->
+  <g fill="#442e2a">
+    <path fill="#fff4d9" d="M337 45h15l6 50h-27z"/>
+    <path fill="#eda86b" d="M347 45h5l6 50h-9z"/>
+    <path fill="#c34f29" d="m335 59 19 1 1 10-22-1z"/>
+    <path d="M335 44h19v3h-19zm-2-3h23v2h-23zm4-12h15v12h-15zm-3 0 10-8 11 8zm10-13h1v7h-1zM342 49h3v6h-3zm-1 24h3v5h-3zm-2 10h6v9h-6z"/>
+    <path fill="#ffbd53" d="M339 31h3v8h-3zm5 0h3v8h-3zm5 0h1v8h-1z"/>
+    <path fill="#fff3d1" d="m352 81 10-9h23v21h-33z"/>
+    <path fill="#b94823" d="m349 81 11-10h22l9 10z"/>
+    <path d="M377 67h4v9h-4zm-21 17h5v7h-5zm12-1h3v4h-3zm9 0h3v4h-3z"/>
+    <path fill="#8b4431" d="m257 134 27-17 4-12 25-7 7-9 12-2 30 5 17-3 14-8 32 6 55-25v90H258Z"/>
+    <path d="m197 152 20-7 14 2 15-9 34-10 17-17 20-9 12-11 22 3 16 7 14-4 38-21 38 7 23-18v87Z"/>
+    <path fill="#af5834" d="m273 152 39-32 23-9 13-15 5 1-12 16-25 10-22 29zm58 0 32-28 12-4-21 18-5 14zm-94-11 26-9-8 6zm67-23 17-13-4 7z"/>
+    <use href="#pine" transform="translate(403 51)"/>
+    <use href="#pine" transform="translate(421 33) scale(1.4)"/>
+    <use href="#pine" transform="translate(437 50)"/>
+    <use href="#pine" transform="translate(454 23) scale(1.65)"/>
+    <use href="#pine" transform="translate(477 8) scale(1.9)"/>
+    <use href="#pine" transform="translate(315 74) scale(.62)"/>
+    <use href="#pine" transform="translate(307 81) scale(.5)"/>
+    <path d="m0 98 24 10 19 12 17 3 9 12 19 4 22 13H0z"/>
+    <use href="#pine" transform="translate(8 46) scale(1.55)"/>
+    <use href="#pine" transform="translate(27 70) scale(1.2)"/>
+    <use href="#pine" transform="translate(44 94) scale(.83)"/>
+  </g>
+</svg>

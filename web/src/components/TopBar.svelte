@@ -95,6 +95,7 @@
     const query = search.trim();
     rememberRecent(query);
     onSearch(query);
+    if (isNarrow()) searchEl?.blur();
     closeMenus();
   }
 
@@ -131,6 +132,7 @@
   function pickRecent(query: string): void {
     search = query;
     onSearch(query);
+    if (isNarrow()) searchEl?.blur();
     searchFocused = false;
     closeMenus();
   }

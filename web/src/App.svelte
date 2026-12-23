@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { hotkey } from 'svelte-widgets/attachments';
   import type { CategoryNode, Direction, FeedNode } from './lib/api';
   import { t } from './lib/i18n';
@@ -23,7 +23,16 @@
   import PackagesDialog from './components/dialogs/PackagesDialog.svelte';
   import ProblemsDialog from './components/dialogs/ProblemsDialog.svelte';
 
-  import { entries, loadMore, markReadFrom, reload as reloadEntries, setRead, setStarred } from './lib/entries.svelte';
+  import {
+    entries,
+    entryById,
+    entryIndex,
+    loadMore,
+    markReadFrom,
+    reload as reloadEntries,
+    setRead,
+    setStarred,
+  } from './lib/entries.svelte';
   import { combo, SHORTCUTS, type Shortcut } from './lib/keys';
   import { nudgeSize } from './lib/prefs.svelte';
   import { refreshJob, resumeRefresh, startRefresh, stopPolling } from './lib/refresh.svelte';
@@ -59,7 +68,11 @@
   $effect(() => {
     if (paneWarm || entries.items.length === 0) return;
     paneWarm = true;
-    requestIdleCallback(() => void paneModule(), { timeout: 2000 });
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(() => void paneModule(), { timeout: 2000 });
+    } else {
+      setTimeout(() => void paneModule(), 1000);
+    }
   });
 
   /** The row the keyboard is on, which is not necessarily the one that is open. */
@@ -130,7 +143,7 @@
   function move(delta: number): void {
     const items = entries.items;
     if (items.length === 0) return;
-    const current = items.findIndex((e) => e.id === (highlighted ?? view.selectedEntryId));
+    const current = entryIndex(highlighted ?? view.selectedEntryId);
     let next = current < 0 ? (delta > 0 ? 0 : items.length - 1) : current + delta;
 
     if (next >= items.length) {
@@ -211,14 +224,14 @@
       case 's': {
         const list = ids();
         if (list.length === 0) break;
-        const entry = entries.items.find((e) => e.id === list[0]);
+        const entry = entryById(list[0]);
         void setStarred(list, !(entry?.is_favorite ?? false));
         break;
       }
       case 'm': {
         const list = ids();
         if (list.length === 0) break;
-        const entry = entries.items.find((e) => e.id === list[0]);
+        const entry = entryById(list[0]);
         void setRead(list, !(entry?.is_read ?? false));
         break;
       }
@@ -275,15 +288,16 @@
     prevent_default: shortcut.key !== 'Escape' && shortcut.key !== 'Enter',
   }));
 
+  // Resolve the URL once the account and its subscriptions are available, before
+  // EntryList requests its first page. Later badge updates must not reset the scope.
+  $effect.pre(() => {
+    if (isSignedIn()) untrack(syncScopeFromUrl);
+  });
+
   onMount(() => {
     initPrefs();
     window.addEventListener('popstate', syncScopeFromUrl);
-
     void bootstrap().then(() => {
-      // The tree has to exist before the URL can resolve feed and folder ids to names.
-      syncScopeFromUrl();
-      // A refresh job started before a page reload is still running server-side; picking it back
-      // up here is what makes the spinner survive the reload instead of reporting idle.
       if (isSignedIn()) void resumeRefresh();
     });
 
@@ -347,20 +361,18 @@
 
 {#if session.loading}
   <div class="rd-auth">
-    <div class="rd-auth-card">
-      <div class="rd-boot">
-        <svg class="brand-mark" viewBox="8 4 48 55" aria-hidden="true" focusable="false">
-          <path class="brand-mark-ink" d="M10.5 22h10v20h-10z"></path>
-          <path
-            class="brand-mark-accent"
-            d="M12.5 12H28.5C38.5 12 46.5 11 53.5 6C49.5 18 39.5 23 26.5 23H10.5V14A2 2 0 0 1 12.5 12Z"
-          ></path>
-          <path class="brand-mark-ink" d="M10.5 27H24.5C32.5 27 37.5 26 42.5 22C39.5 32 32.5 37 22.5 37H10.5Z"></path>
-          <path class="brand-mark-accent" d="M10.5 40H20.5V46C20.5 52.5 16 56.5 10.5 57Z"></path>
-        </svg>
-        <span class="rd-spinner rd-spinner--lg" aria-hidden="true"></span>
-        <span class="rd-boot-label">{t('common.loading')}</span>
-      </div>
+    <div class="rd-boot">
+      <svg class="brand-mark" viewBox="8 4 48 55" aria-hidden="true" focusable="false">
+        <path class="brand-mark-ink" d="M10.5 22h10v20h-10z"></path>
+        <path
+          class="brand-mark-accent"
+          d="M12.5 12H28.5C38.5 12 46.5 11 53.5 6C49.5 18 39.5 23 26.5 23H10.5V14A2 2 0 0 1 12.5 12Z"
+        ></path>
+        <path class="brand-mark-ink" d="M10.5 27H24.5C32.5 27 37.5 26 42.5 22C39.5 32 32.5 37 22.5 37H10.5Z"></path>
+        <path class="brand-mark-accent" d="M10.5 40H20.5V46C20.5 52.5 16 56.5 10.5 57Z"></path>
+      </svg>
+      <span class="rd-spinner rd-spinner--lg" aria-hidden="true"></span>
+      <span class="rd-boot-label">{t('common.loading')}</span>
     </div>
   </div>
 {:else if !isSignedIn()}

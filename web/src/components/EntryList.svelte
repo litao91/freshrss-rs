@@ -7,12 +7,13 @@
    * is authored against those hooks and because a screen reader user of the original should find the
    * same announcements here.
    */
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { ActionMenu, ButtonGroup, VirtualList, type CmdAction } from 'svelte-widgets';
   import { format_shortcut } from 'svelte-widgets/shortcuts';
   import { mediaUrl, type EntrySummary } from '../lib/api';
   import {
     entries,
+    entryIndex,
     isEmpty,
     loadMore,
     markReadFrom,
@@ -105,7 +106,15 @@
     document.body.append(probe);
     const measured = probe.getBoundingClientRect().height;
     probe.remove();
-    if (measured > 0) itemSize = measured;
+    if (measured <= 0) return;
+
+    // Keep the same row at the top when changing density partway through the list.
+    const el = untrack(() => scrollEl);
+    const offset = el ? el.scrollTop / untrack(() => itemSize) : 0;
+    itemSize = measured;
+    if (el && offset > 0) {
+      void tick().then(() => el.scrollTo({ top: offset * measured }));
+    }
   });
 
   /**
@@ -138,7 +147,10 @@
     // middle of a feed they just chose, at a row nobody selected. Keyed to the same four fields as
     // the restart — and deliberately not to `entries.items`, or an appended page would yank them
     // back up mid-read.
-    if (scrollEl) resetScroll(scrollEl);
+    // Binding the scroller when the first rows arrive must not request that page again.
+    untrack(() => {
+      if (scrollEl) resetScroll(scrollEl);
+    });
     void reload();
   });
 
@@ -149,9 +161,7 @@
     if (!entry.is_read) void setRead([entry.id], true);
   }
 
-  async function toggleStar(entry: EntrySummary, event: MouseEvent): Promise<void> {
-    // The star button sits inside the row's own button, so the click would otherwise open the article.
-    event.stopPropagation();
+  async function toggleStar(entry: EntrySummary): Promise<void> {
     await setStarred([entry.id], !entry.is_favorite);
   }
 
@@ -222,7 +232,7 @@
   export async function revealSelected(): Promise<void> {
     await tick();
     if (!selectedId || !scrollEl) return;
-    const index = entries.items.findIndex((e) => e.id === selectedId);
+    const index = entryIndex(selectedId);
     if (index < 0) return;
     // By index rather than by element: under windowing the row may not be rendered at all, and its
     // position is arithmetic either way.
@@ -269,52 +279,18 @@
       {#if entries.loading}
         <span class="rd-spinner" role="status" aria-label={t('common.loading')}></span>
       {/if}
-    </div>
-
-    <div class="rd-list-tools">
-      <ButtonGroup
-        class="rd-segments"
-        label={t('list.showAria')}
-        options={showOptions}
-        value={view.readFilter}
-        option={showOption}
-        on_change={(value: ReadFilter | null) => {
-          if (value && value !== view.readFilter) toggleReadFilter();
-        }}
-      />
-
-      <ButtonGroup
-        class="rd-segments"
-        label={t('list.sortAria')}
-        options={sortOptions}
-        value={view.sort}
-        on_change={(value: SortKey | null) => {
-          if (value) setSort(value);
-        }}
-      />
-
-      <ButtonGroup
-        class="rd-segments"
-        label={t('list.orderAria')}
-        options={orderOptions}
-        value={view.order}
-        option={orderOption}
-        on_change={(value: Order | null) => {
-          if (value && value !== view.order) toggleOrder();
-        }}
-      />
-
-      <button class="rd-btn rd-btn--quiet" type="button" title={t('list.markAll')} onclick={onMarkAll}>
+      <button
+        class="rd-btn rd-btn--quiet"
+        type="button"
+        title={t('list.markAll')}
+        aria-label={t('list.markAll')}
+        onclick={onMarkAll}
+      >
         <i class="ri-check-double-line" aria-hidden="true"></i>
         <span>{t('list.markAll')}</span>
       </button>
 
-      <!-- Sits beside "mark all" rather than replacing it: that one is the whole scope, these two
-           are one side of the row the reader is on. `ActionMenu` renders its trigger inside a
-           `display: contents` wrapper, so this button joins the flex row without the wrapper
-           breaking `.rd-list-tools > .rd-btn`, which is what pushes the pair to the right.
-
-           `dismiss_on: 'press'` is load-bearing, not a preference. It moves the menu off the
+      <!-- `dismiss_on: 'press'` is load-bearing, not a preference. It moves the menu off the
            browser's own light-dismiss and onto the library's, which claims Escape and stops it
            propagating — without that, App's global Escape handler both cancels the popover's
            default dismissal and closes the article underneath the menu. It also dismisses on
@@ -338,6 +314,40 @@
           </button>
         {/snippet}
       </ActionMenu>
+    </div>
+
+    <div class="rd-list-tools">
+      <ButtonGroup
+        class="rd-segments"
+        label={t('list.showAria')}
+        options={showOptions}
+        value={view.readFilter}
+        option={showOption}
+        on_change={(value: ReadFilter | null) => {
+          if (value && value !== view.readFilter) toggleReadFilter();
+        }}
+      />
+
+      <ButtonGroup
+        class="rd-segments rd-sort"
+        label={t('list.sortAria')}
+        options={sortOptions}
+        value={view.sort}
+        on_change={(value: SortKey | null) => {
+          if (value) setSort(value);
+        }}
+      />
+
+      <ButtonGroup
+        class="rd-segments"
+        label={t('list.orderAria')}
+        options={orderOptions}
+        value={view.order}
+        option={orderOption}
+        on_change={(value: Order | null) => {
+          if (value && value !== view.order) toggleOrder();
+        }}
+      />
     </div>
   </div>
 
@@ -445,7 +455,12 @@
                 />
               {/if}
             </span>
-            <button class="rd-item-btn" type="button" onclick={() => open(entry)}>
+            <button
+              class="rd-item-btn"
+              type="button"
+              aria-current={entry.id === selectedId ? 'true' : undefined}
+              onclick={() => open(entry)}
+            >
               <span class="rd-item-meta">
                 {#if !entry.is_read}
                   <span class="rd-dot" aria-hidden="true"></span>
@@ -476,10 +491,9 @@
                 </time>
               </span>
               <span class="rd-item-title">{entry.title}</span>
-              <!-- Always present, empty or not: a row whose summary line collapsed away would be
-                   a different height from its neighbours, and a windowed list cannot place a
-                   window of rows it cannot measure. -->
-              <span class="rd-item-summary">{entry.summary ?? ''}</span>
+              {#if prefs.density !== 'sikisik' && entry.summary}
+                <span class="rd-item-summary">{entry.summary}</span>
+              {/if}
             </button>
 
             <button
@@ -488,7 +502,7 @@
               type="button"
               title={entry.is_favorite ? t('list.unstarTitle') : t('list.starTitle')}
               aria-pressed={entry.is_favorite}
-              onclick={(event) => void toggleStar(entry, event)}
+              onclick={() => void toggleStar(entry)}
             >
               <i class={entry.is_favorite ? 'ri-star-fill' : 'ri-star-line'} aria-hidden="true"></i>
               <span class="rd-sr">{t('list.starSr')}</span>

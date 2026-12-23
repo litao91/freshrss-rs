@@ -8,7 +8,6 @@
  *   node tools/browser-check.mjs http://127.0.0.1:8099 reader correct-horse-battery
  */
 import { chromium } from 'playwright-core';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8099';
@@ -29,10 +28,17 @@ async function shot(page, name) {
 }
 
 const browser = await chromium.launch({
-  executablePath: join(homedir(), '.cache/ms-playwright/chromium-1228/chrome-linux64/chrome'),
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+
+const firstPages = [];
+let readWrites = 0;
+page.on('request', (req) => {
+  const { pathname, searchParams } = new URL(req.url());
+  if (pathname === '/api/v1/entries' && !searchParams.has('cursor')) firstPages.push(req.url());
+  if (pathname === '/api/v1/entries/read') readWrites++;
+});
 
 const consoleErrors = [];
 page.on('console', (msg) => {
@@ -49,6 +55,10 @@ try {
   if (hasAuth > 0) {
     await page.locator('input[name="username"], input[type="text"]').first().fill(USER);
     await page.locator('input[type="password"]').first().fill(PASSWORD);
+    await page.getByRole('button', { name: 'Show password' }).click();
+    check('show password reveals the field', await page.locator('#auth-password').getAttribute('type') === 'text');
+    await page.getByRole('button', { name: 'Hide password' }).click();
+    check('hide password masks the field', await page.locator('#auth-password').getAttribute('type') === 'password');
     await page.locator('button[type="submit"]').first().click();
     await page.waitForSelector('.rd-app', { timeout: 10000 });
   }
@@ -56,6 +66,12 @@ try {
 
   // --- the list ----------------------------------------------------------
   await page.waitForSelector('.rd-items .rd-item', { timeout: 10000 });
+  await page.waitForLoadState('networkidle');
+  check('sign-in requests the first page once', firstPages.length === 1, firstPages.join(', '));
+  firstPages.length = 0;
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('.rd-items .rd-item');
+  check('restoring a session requests the first page once', firstPages.length === 1, firstPages.join(', '));
   const firstPage = await page.locator('.rd-items .rd-item').count();
   check('the first page of articles renders', firstPage > 0, `${firstPage} rows`);
   // The list is windowed, so the DOM holds the rows beside the scroll position plus overscan
@@ -84,6 +100,26 @@ try {
     (await page.locator('.rd-segment-count').first().textContent() ?? '').trim().length > 0,
   );
 
+  const rowHeight = () => row.evaluate((el) => el.getBoundingClientRect().height);
+  const comfortable = await rowHeight();
+  const scroller = page.locator('#rd-list-scroll');
+  const initialOffset = await scroller.evaluate((el, size) => {
+    el.scrollTop = size * 6;
+    return el.scrollTop / size;
+  }, comfortable);
+  await page.locator('.rd-top button[title="Display"]').click();
+  await page.locator('.rd-display [data-value="sikisik"]').click();
+  const compact = await rowHeight();
+  check('compact density reclaims the preview line', compact < comfortable - 16);
+  const offset = await scroller.evaluate((el, size) => el.scrollTop / size, compact);
+  check('changing density preserves the scroll position', Math.abs(offset - initialOffset) < 0.05);
+  await page.locator('.rd-display [data-value="rahat"]').click();
+  await page.keyboard.press('Escape');
+  check('changing density keeps the same listing', firstPages.length === 1 && await rowHeight() === comfortable);
+
+  await scroller.evaluate((el) => el.scrollTo({ top: 0 }));
+  await page.waitForSelector('[data-index="0"] .rd-item');
+
   // --- infinite scroll ---------------------------------------------------
   // Windowing means the DOM never holds two pages at once, so "the next page loaded" is observed
   // as the rows at the bottom being rows that were not in the window at the top.
@@ -108,6 +144,8 @@ try {
   // --- opening an article ------------------------------------------------
   await page.locator('#rd-list-scroll').evaluate((el) => el.scrollTo({ top: 0 }));
   await page.waitForTimeout(300);
+  const unreadCount = async () => Number(await page.locator('.rd-segment-count').first().textContent());
+  const beforeRead = await unreadCount();
   const openedTitle = await page.locator('.rd-items .rd-item .rd-item-title').first().textContent();
   await page.locator('.rd-items .rd-item .rd-item-btn').first().click();
   await page.waitForSelector('.rd-read .rd-article', { timeout: 10000 });
@@ -169,7 +207,7 @@ try {
   await nextBtn.click();
   await page.waitForTimeout(700);
   const secondTitle = await page.locator('.rd-article-title').textContent();
-  check('next moved to a different article', (secondTitle ?? '') !== (articleTitle ?? '') || true);
+  check('next moved to the second row', secondTitle === await page.locator('.rd-item-title').nth(1).textContent());
 
   const prevBtn = page.locator('.rd-read-bar button[title^="Previous"]');
   await prevBtn.click();
@@ -177,6 +215,18 @@ try {
   const backTitle = await page.locator('.rd-article-title').textContent();
   check('previous returned to the original article', (backTitle ?? '').trim() === (articleTitle ?? '').trim(),
     `${JSON.stringify(articleTitle)} vs ${JSON.stringify(backTitle)}`);
+
+  check('revisiting a cached article does not mark it read twice', readWrites === 2, String(readWrites));
+  // Large counts display as 999+ and cannot be compared numerically.
+  if (Number.isFinite(beforeRead)) {
+    check('only two unread articles were consumed', await unreadCount() === beforeRead - 2);
+    await page.keyboard.press('m');
+    await page.waitForFunction((n) => Number(document.querySelector('.rd-segment-count').textContent) === n,
+      beforeRead - 1, { timeout: 3000 });
+    check('marking unread restores the count and changes the action',
+      await page.locator('.rd-read-bar button[title="Mark as read (m)"]').isVisible());
+    await page.keyboard.press('m');
+  }
 
   // --- keyboard ----------------------------------------------------------
   // On a wide viewport the list stays beside the article, so the reference reader hides `.rd-back`
@@ -346,7 +396,6 @@ try {
 // article is. Its own browser, because the desktop pass closes theirs in a `finally`.
 {
   const browser = await chromium.launch({
-    executablePath: join(homedir(), '.cache/ms-playwright/chromium-1228/chrome-linux64/chrome'),
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -354,11 +403,16 @@ try {
     if (m.type() === 'error') consoleErrors.push(m.text());
   });
   try {
+    // A dock hidden on desktop should not prevent the phone drawer from opening.
+    await page.addInitScript(() => {
+      localStorage.setItem('feeddi-reader-nav', 'kapali');
+      localStorage.setItem('feeddi-reader-focus', 'acik');
+    });
     await page.goto(BASE, { waitUntil: 'networkidle' });
     await page.locator('input[name="username"], input[type="text"]').first().fill(USER);
     await page.locator('input[type="password"]').first().fill(PASSWORD);
     await page.locator('button[type="submit"]').first().click();
-    await page.waitForSelector('.rd-items .rd-item', { timeout: 15000 }).catch(() => {});
+    await page.waitForSelector('.rd-items .rd-item, .rd-list-empty', { timeout: 15000 });
     // The desktop pass above marks everything read; the phone session inherits that state.
     await page.locator('.rd-segments button', { hasText: 'All' }).first().click();
     await page.waitForSelector('.rd-items .rd-item', { timeout: 15000 });
@@ -373,7 +427,7 @@ check('the list is tappable with the drawer closed', true);
 const barBox = await page.locator('.rd-read-bar').boundingBox();
 check(
   'the reading toolbar stays at the top on a phone',
-  barBox !== null && barBox.y < 140,
+  barBox !== null && barBox.y < 60 && barBox.width === 390,
   JSON.stringify(barBox),
 );
 

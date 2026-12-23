@@ -19,12 +19,14 @@
    * here as well. Two independent filters is deliberate: a mistake in either one is survivable, and a
    * feed parser is exactly the kind of code where a mistake is eventually found.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import DOMPurify from 'dompurify';
   import { ActionButton, CopyButton } from 'svelte-widgets';
   import { api, mediaUrl } from '../lib/api';
   import {
     entries,
+    entryById,
+    entryIndex,
     listParams,
     loadMore,
     markReadFrom,
@@ -201,7 +203,7 @@
    */
   const row = $derived.by(() => {
     const current = detail;
-    return current ? entries.items.find((e) => e.id === current.entry.id) : undefined;
+    return current ? entryById(current.entry.id) : undefined;
   });
   const starred = $derived(row?.is_favorite ?? detail?.entry.is_favorite ?? false);
   const read = $derived(row?.is_read ?? detail?.entry.is_read ?? false);
@@ -304,7 +306,7 @@
 
   $effect(() => {
     void entryId;
-    void load();
+    untrack(() => void load());
   });
 
   async function load(): Promise<void> {
@@ -343,9 +345,10 @@
         storeDetail(entryId, current);
       }
       detail = current;
-      // Reading an article marks it read, the same as clicking it in the list. Doing it here too covers
-      // arriving by a keyboard shortcut or a deep link.
-      if (!current.entry.is_read) void setRead([current.entry.id], true);
+      // A click already marked the row, and cached detail can predate that change. Only
+      // keyboard navigation or a deep link should still need the write.
+      const entry = entryById(current.entry.id) ?? current.entry;
+      if (!entry.is_read) void setRead([entry.id], true);
       // The new article starts at the top, and instantly: gliding up through the tail of the
       // previous one would be motion with nothing to say.
       if (scrollEl) resetScroll(scrollEl);
@@ -458,7 +461,7 @@
     box.setAttribute('aria-label', label);
     box.title = label;
     const icon = document.createElement('i');
-    icon.className = 'ri-image-off-line';
+    icon.className = 'ri-image-line';
     icon.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
     text.textContent = label;
@@ -525,7 +528,7 @@
   function neighbour(direction: -1 | 1): string | null {
     const id = detail?.entry.id;
     if (!id) return null;
-    const at = entries.items.findIndex((e) => e.id === id);
+    const at = entryIndex(id);
     if (at >= 0) {
       const row = entries.items[at + direction];
       return row ? row.id : null;
@@ -566,7 +569,7 @@
     // id the list does not hold would leave the reader reading with no row highlighted and nothing
     // to scroll to, and every step after that would be another id from the server rather than a row.
     await loadMore();
-    const at = entries.items.findIndex((e) => e.id === detail?.entry.id);
+    const at = entryIndex(detail?.entry.id ?? null);
     const row = at < 0 ? undefined : entries.items[at + 1];
     if (row) onNavigate(row.id);
   }
@@ -629,9 +632,14 @@
       <i class={starred ? 'ri-star-fill' : 'ri-star-line'} aria-hidden="true"></i>
       <span class="rd-sr">Star</span>
     </button>
-    <button class="rd-icon-btn" type="button" title="Mark as unread (m)" onclick={toggleUnread}>
-      <i class="ri-mail-unread-line" aria-hidden="true"></i>
-      <span class="rd-sr">Mark as unread</span>
+    <button
+      class="rd-icon-btn"
+      type="button"
+      title={read ? t('list.markUnreadTitle') : t('list.markReadTitle')}
+      onclick={toggleUnread}
+    >
+      <i class={read ? 'ri-mail-unread-line' : 'ri-mail-line'} aria-hidden="true"></i>
+      <span class="rd-sr">{read ? t('list.markUnreadSr') : t('list.markReadSr')}</span>
     </button>
     <!-- Anchored at the open article rather than at the keyboard cursor: in the reading pane the
          article on screen is unambiguously the one the reader means. `ActionButton` keeps the pair

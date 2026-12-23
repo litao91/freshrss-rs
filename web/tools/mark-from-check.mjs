@@ -15,7 +15,6 @@
  * re-seed before repeating it.
  */
 import { chromium } from 'playwright-core';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8098';
@@ -36,7 +35,6 @@ async function shot(page, name) {
 }
 
 const browser = await chromium.launch({
-  executablePath: join(homedir(), '.cache/ms-playwright/chromium-1228/chrome-linux64/chrome'),
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
