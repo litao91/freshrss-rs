@@ -63,6 +63,7 @@
   let proseEl: HTMLDivElement | undefined = $state();
   /** Whether the reader has scrolled far enough down that a way back to the top is worth offering. */
   let showTop = $state(false);
+  let moreActions = $state(false);
   let readScrollTick = false;
   let controller: AbortController | null = null;
 
@@ -324,6 +325,7 @@
     fetchingFull = false;
     refetchingFull = false;
     showTop = false;
+    moreActions = false;
     if (scrollEl) resetScroll(scrollEl);
 
     try {
@@ -617,42 +619,7 @@
       <i class={read ? 'ri-mail-unread-line' : 'ri-mail-line'} aria-hidden="true"></i>
       <span class="rd-sr">{read ? t('list.markUnreadSr') : t('list.markReadSr')}</span>
     </button>
-    <!-- Anchored at the open article rather than at the keyboard cursor: in the reading pane the
-         article on screen is unambiguously the one the reader means. `ActionButton` keeps the pair
-         inert while the request is in flight, which matters because it can touch thousands of rows. -->
-    <ActionButton
-      class="rd-icon-btn"
-      title="Mark all above as read (⇧K)"
-      labels={NO_LABELS}
-      action={() => markReadFrom(entryId, 'above')}
-    >
-      {#snippet children({ state })}
-        <i
-          class={state === 'pending' ? 'ri-loader-4-line is-spinning' : 'ri-arrow-up-double-line'}
-          aria-hidden="true"
-        ></i>
-        <span class="rd-sr">Mark all above as read</span>
-      {/snippet}
-    </ActionButton>
-    <ActionButton
-      class="rd-icon-btn"
-      title="Mark all below as read (⇧J)"
-      labels={NO_LABELS}
-      action={() => markReadFrom(entryId, 'below')}
-    >
-      {#snippet children({ state })}
-        <i
-          class={state === 'pending' ? 'ri-loader-4-line is-spinning' : 'ri-arrow-down-double-line'}
-          aria-hidden="true"
-        ></i>
-        <span class="rd-sr">Mark all below as read</span>
-      {/snippet}
-    </ActionButton>
     <span class="rd-bar-div" aria-hidden="true"></span>
-    <button class="rd-icon-btn" type="button" title="Add a label" disabled={!detail} onclick={() => void addLabel()}>
-      <i class="ri-price-tag-3-line" aria-hidden="true"></i>
-      <span class="rd-sr">Add a label</span>
-    </button>
     {#if original}
       <a class="rd-icon-btn" href={original} target="_blank" rel="noopener noreferrer" title="Open original (v)">
         <i class="ri-external-link-line" aria-hidden="true"></i>
@@ -670,7 +637,20 @@
         <i class={fetchingFull ? 'ri-loader-4-line is-spinning' : showFull ? 'ri-file-text-line' : 'ri-article-line'}></i>
         <span class="rd-sr">{showFull ? 'Show the feed’s version' : 'Show the full article'}</span>
       </button>
-      {#if showFull || detail?.entry.full_content}
+    {/if}
+    <button
+      class="rd-icon-btn rd-read-more"
+      type="button"
+      aria-expanded={moreActions}
+      aria-controls="rd-extra-actions"
+      title={t('reader.moreActions')}
+      onclick={() => (moreActions = !moreActions)}
+    >
+      <i class="ri-more-2-fill" aria-hidden="true"></i>
+      <span class="rd-sr">{t('reader.moreActions')}</span>
+    </button>
+    <div id="rd-extra-actions" class="rd-extra-actions" class:is-open={moreActions}>
+      {#if original && (showFull || detail?.entry.full_content)}
         <button
           class="rd-icon-btn rd-fulltext-refetch"
           type="button"
@@ -683,24 +663,60 @@
           <span class="rd-sr">Re-fetch the full article</span>
         </button>
       {/if}
-    {/if}
-    <span class="rd-bar-div" aria-hidden="true"></span>
-    <CopyButton
-      class="rd-icon-btn rd-share-btn"
-      title="Share"
-      disabled={!detail}
-      content={shareText}
-      on_copy_error={() => notifyError('The browser would not let us copy the link')}
-    >
-      {#snippet children({ state })}
-        <i class={state === 'success' ? 'ri-check-line' : 'ri-share-line'} aria-hidden="true"></i>
-        <span class="rd-sr">{state === 'success' ? 'Copied' : 'Share'}</span>
-      {/snippet}
-    </CopyButton>
-    <button class="rd-icon-btn rd-focus-btn" type="button" title="Focus mode (f)" onclick={toggleFocus}>
-      <i class={prefs.focus ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'} aria-hidden="true"></i>
-      <span class="rd-sr">Focus mode</span>
-    </button>
+      <span class="rd-bar-div" aria-hidden="true"></span>
+      <!-- Anchored at the open article rather than at the keyboard cursor: in the reading pane the
+           article on screen is unambiguously the one the reader means. `ActionButton` keeps the pair
+           inert while the request is in flight, which matters because it can touch thousands of rows. -->
+      <ActionButton
+        class="rd-icon-btn"
+        title="Mark all above as read (⇧K)"
+        labels={NO_LABELS}
+        action={() => markReadFrom(entryId, 'above')}
+      >
+        {#snippet children({ state })}
+          <i
+            class={state === 'pending' ? 'ri-loader-4-line is-spinning' : 'ri-arrow-up-double-line'}
+            aria-hidden="true"
+          ></i>
+          <span class="rd-sr">Mark all above as read</span>
+        {/snippet}
+      </ActionButton>
+      <ActionButton
+        class="rd-icon-btn"
+        title="Mark all below as read (⇧J)"
+        labels={NO_LABELS}
+        action={() => markReadFrom(entryId, 'below')}
+      >
+        {#snippet children({ state })}
+          <i
+            class={state === 'pending' ? 'ri-loader-4-line is-spinning' : 'ri-arrow-down-double-line'}
+            aria-hidden="true"
+          ></i>
+          <span class="rd-sr">Mark all below as read</span>
+        {/snippet}
+      </ActionButton>
+      <span class="rd-bar-div" aria-hidden="true"></span>
+      <button class="rd-icon-btn" type="button" title="Add a label" disabled={!detail} onclick={() => void addLabel()}>
+        <i class="ri-price-tag-3-line" aria-hidden="true"></i>
+        <span class="rd-sr">Add a label</span>
+      </button>
+      <CopyButton
+        class="rd-icon-btn rd-share-btn"
+        title="Share"
+        disabled={!detail}
+        content={shareText}
+        on_copy_error={() => notifyError('The browser would not let us copy the link')}
+      >
+        {#snippet children({ state })}
+          <i class={state === 'success' ? 'ri-check-line' : 'ri-share-line'} aria-hidden="true"></i>
+          <span class="rd-sr">{state === 'success' ? 'Copied' : 'Share'}</span>
+        {/snippet}
+      </CopyButton>
+      <button class="rd-icon-btn rd-focus-btn" type="button" title="Focus mode (f)" onclick={toggleFocus}>
+        <i class={prefs.focus ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'} aria-hidden="true"></i>
+        <span class="rd-sr">Focus mode</span>
+      </button>
+    </div>
   </div>
 
   <div id="rd-read-scroll" class="rd-read-scroll" bind:this={scrollEl} onscroll={onReadScroll}>

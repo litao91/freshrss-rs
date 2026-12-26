@@ -1,11 +1,6 @@
 <script lang="ts">
   /**
    * The list pane: `section#icerik.rd-list`.
-   *
-   * Markup follows the reference reader exactly — the class names, the `is-read`/`is-unread`/
-   * `is-selected` states, the screen-reader `Unread:` prefix inside `.rd-item-meta` — because the CSS
-   * is authored against those hooks and because a screen reader user of the original should find the
-   * same announcements here.
    */
   import { tick, untrack } from 'svelte';
   import { ActionMenu, ButtonGroup, VirtualList, type CmdAction } from 'svelte-widgets';
@@ -63,6 +58,18 @@
   const title = $derived(scopeTitle(view.scope));
   const unreadLabel = $derived(formatCount(entries.unreadInScope));
 
+  // The reader can stay open overnight. Update the masthead at local midnight.
+  let today = $state.raw(new Date());
+  const dateline = $derived(
+    today.toLocaleDateString(prefs.language, { weekday: 'long', month: 'long', day: 'numeric' }),
+  );
+
+  $effect(() => {
+    const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    const timer = window.setTimeout(() => (today = new Date()), midnight.getTime() - Date.now());
+    return () => window.clearTimeout(timer);
+  });
+
   /** Feed identity per row: the sidebar's favicon/letter tile, looked up by feed id. */
   const favicons = $derived.by(() => {
     const map = new Map<string, { url?: string; letter: string; color: string }>();
@@ -85,6 +92,18 @@
   const showOptions: { value: ReadFilter }[] = [{ value: 'unread' }, { value: 'all' }];
   const orderOptions: { value: Order }[] = [{ value: 'desc' }, { value: 'asc' }];
   const sortOptions = $derived(sorts.map((value) => ({ value, label: sortLabel(value) })));
+
+  function orderLabel(sort: SortKey, order: Order): string {
+    if (sort === 'title' || sort === 'feed') return order === 'asc' ? 'A → Z' : 'Z → A';
+    return t(order === 'desc' ? 'list.newestFirst' : 'list.oldestFirst');
+  }
+
+  /** The narrow layout combines both sort controls in one native picker. */
+  function chooseSort(value: string): void {
+    const [sort, order] = value.split('-');
+    const key = sorts.find((key) => key === sort);
+    if (key && (order === 'asc' || order === 'desc')) setSort(key, order);
+  }
 
   /**
    * One row's height in pixels, which `VirtualList` needs as a number.
@@ -254,7 +273,7 @@
 
   {#snippet orderOption({ option }: { option: { value: Order } })}
     <i class={option.value === 'desc' ? 'ri-sort-desc' : 'ri-sort-asc'} aria-hidden="true"></i>
-    <span class="rd-sr">{option.value === 'desc' ? t('list.newestFirst') : t('list.oldestFirst')}</span>
+    <span class="rd-sr">{orderLabel(view.sort, option.value)}</span>
   {/snippet}
 
   {#snippet markItem({ action }: { action: MarkAction })}
@@ -273,12 +292,72 @@
 
   <div class="rd-list-head">
     <div class="rd-list-title-row">
-      {#key title}
-        <h1 id="rd-list-title" class="rd-list-title">{title}</h1>
-      {/key}
+      <div class="rd-list-heading">
+        <div class="rd-dateline">{dateline}</div>
+        {#key title}
+          <h1 id="rd-list-title" class="rd-list-title" title={title}>{title}</h1>
+        {/key}
+      </div>
       {#if entries.loading}
         <span class="rd-spinner" role="status" aria-label={t('common.loading')}></span>
       {/if}
+    </div>
+
+    <div class="rd-list-tools">
+      <ButtonGroup
+        class="rd-segments rd-show"
+        label={t('list.showAria')}
+        options={showOptions}
+        value={view.readFilter}
+        option={showOption}
+        on_change={(value: ReadFilter | null) => {
+          if (value && value !== view.readFilter) toggleReadFilter();
+        }}
+      />
+
+      <ButtonGroup
+        class="rd-segments rd-sort"
+        label={t('list.sortAria')}
+        options={sortOptions}
+        value={view.sort}
+        on_change={(value: SortKey | null) => {
+          if (value) setSort(value);
+        }}
+      />
+
+      <ButtonGroup
+        class="rd-segments rd-order"
+        label={t('list.orderAria')}
+        options={orderOptions}
+        value={view.order}
+        option={orderOption}
+        on_change={(value: Order | null) => {
+          if (value && value !== view.order) toggleOrder();
+        }}
+      />
+
+      <label class="rd-sort-picker" title={t('list.sortAria')}>
+        <i class={view.order === 'desc' ? 'ri-sort-desc' : 'ri-sort-asc'} aria-hidden="true"></i>
+        <span aria-hidden="true">{view.sort === 'id' ? t('list.dateAdded') : sortLabel(view.sort)}</span>
+        <i class="ri-arrow-down-s-line" aria-hidden="true"></i>
+        <select
+          aria-label={t('list.sortAria')}
+          value={view.sort + '-' + view.order}
+          onchange={(event) => chooseSort(event.currentTarget.value)}
+        >
+          {#each sorts as sort (sort)}
+            {@const label = sort === 'id' ? t('list.dateAdded') : sortLabel(sort)}
+            <optgroup label={label}>
+              {#each orderOptions as { value } (value)}
+                <option value={sort + '-' + value}>{label} · {orderLabel(sort, value)}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+      </label>
+    </div>
+
+    <div class="rd-list-actions">
       <button
         class="rd-btn rd-btn--quiet"
         type="button"
@@ -314,40 +393,6 @@
           </button>
         {/snippet}
       </ActionMenu>
-    </div>
-
-    <div class="rd-list-tools">
-      <ButtonGroup
-        class="rd-segments"
-        label={t('list.showAria')}
-        options={showOptions}
-        value={view.readFilter}
-        option={showOption}
-        on_change={(value: ReadFilter | null) => {
-          if (value && value !== view.readFilter) toggleReadFilter();
-        }}
-      />
-
-      <ButtonGroup
-        class="rd-segments rd-sort"
-        label={t('list.sortAria')}
-        options={sortOptions}
-        value={view.sort}
-        on_change={(value: SortKey | null) => {
-          if (value) setSort(value);
-        }}
-      />
-
-      <ButtonGroup
-        class="rd-segments"
-        label={t('list.orderAria')}
-        options={orderOptions}
-        value={view.order}
-        option={orderOption}
-        on_change={(value: Order | null) => {
-          if (value && value !== view.order) toggleOrder();
-        }}
-      />
     </div>
   </div>
 

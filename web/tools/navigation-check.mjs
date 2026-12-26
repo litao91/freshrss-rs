@@ -76,7 +76,21 @@ try {
   assert.equal(await input.inputValue(), '');
   console.log('PASS local suggestions, article search, keyboard, history and mobile navigation');
 
+  const picker = page.locator('.rd-sort-picker select');
+  await picker.waitFor();
+  assert.equal(await page.locator('.rd-sort').isVisible(), false);
+  for (const [sort, order] of [['title', 'desc'], ['title', 'asc'], ['id', 'desc']]) {
+    const before = pages.length;
+    await picker.selectOption(sort + '-' + order);
+    await loaded();
+    assert.equal(pages.length, before + 1, 'choosing a sort and order reloads once');
+    assert.equal(pages.at(-1).get('sort'), sort);
+    assert.equal(pages.at(-1).get('order'), order);
+  }
   await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('.rd-sort').waitFor();
+  assert.equal(await picker.isVisible(), false);
+  console.log('PASS responsive sort and order controls');
   await page.locator('.rd-tree-link').first().click();
   await loaded();
   await page.locator('.rd-list-end button').click();
@@ -134,8 +148,22 @@ try {
   }
   assert.equal(fetches, 1, 'revisiting a prefetched article reuses full text');
   assert(details.length >= 3 && details.every((p) => p.get('include_neighbors') === 'false'));
-  assert.deepEqual(errors, []);
   console.log('PASS continuation counts, fast navigation and stale full-text responses');
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  const more = page.locator('.rd-read-more');
+  await more.waitFor();
+  const share = page.locator('.rd-share-btn');
+  assert.equal(await share.isVisible(), false);
+  const bar = await page.locator('.rd-read-bar').boundingBox();
+  assert(bar.height < 60, 'primary actions fit on one line');
+  await more.click();
+  assert.equal(await share.isVisible(), true);
+  assert.equal(await more.getAttribute('aria-expanded'), 'true');
+  await next.click();
+  assert.equal(await share.isVisible(), false, 'navigating collapses the extra actions');
+  assert.deepEqual(errors, []);
+  console.log('PASS narrow reading toolbar and extra actions');
 } finally {
   await browser.close();
 }

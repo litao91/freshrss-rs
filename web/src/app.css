@@ -1,9 +1,7 @@
 /* freshrss-rs reader — design system.
  *
- * Class names, DOM structure and the colour tokens below are reproduced from Feeddi's reader so
- * the UI is visually equivalent to the reference snapshot. The token values for the Feeddi themes
- * (kagit / sepya / gece) were recovered from Feeddi's published stylesheet; see tools/gen-fonts.py
- * for the typography, which is copied verbatim. Kanagawa is adapted from the mdBook theme at
+ * The original colour tokens for Paper, Sepia and Night came from Feeddi's published
+ * stylesheet. See tools/gen-fonts.py for the typography. Kanagawa is adapted from the mdBook theme at
  * github.com/saylesss88/mdbook-kanagawa-theme (the Kanagawa Wave palette).
  */
 
@@ -19,19 +17,19 @@ html[data-theme='kagit'],
 [data-theme-preview='kagit'] {
   color-scheme: light;
   --fd-bg: #f6f2ea;
-  --fd-surface: #fbf8f2;
-  --fd-side: #efe9dd;
-  --fd-ink: #1e1a16;
+  --fd-surface: #fffefa;
+  --fd-side: #f6f4ed;
+  --fd-ink: #24211f;
   --fd-ink-2: #4f473d;
   --fd-prose-ink: #433b31;
   --fd-muted: #665c50;
-  --fd-line: #ddd3c2;
+  --fd-line: #e6e0d6;
   --fd-field: #8a7f6f;
   --fd-accent: #b0400f;
   --fd-accent-hover: #8a310b;
   --fd-accent-ink: #fff;
-  --fd-soft: #f1dfd0;
-  --fd-hover: #e8e0d0;
+  --fd-soft: #fbe6d7;
+  --fd-hover: #f0ede5;
   --fd-focus: #1d4ed8;
   --fd-danger: #b3261e;
   --fd-success: #2f6b3f;
@@ -123,14 +121,14 @@ html[data-theme='kanagawa'],
   --rd-radius-lg: 0.875rem;
   --rd-radius-pill: 50rem;
 
-  --rd-top-h: 3.25rem;
+  --rd-top-h: 3.875rem;
   --rd-nav-w: 17.5rem;
-  --rd-list-w: 22.5rem;
+  --rd-list-w: clamp(22rem, 27vw, 27rem);
   --rd-read-max: 46rem;
 
   /* Comfortable ("rahat") is the default; [data-rd-density="sikisik"] tightens these. */
-  --rd-item-py: 0.75rem;
-  --rd-item-px: 1.25rem;
+  --rd-item-py: 0.925rem;
+  --rd-item-px: clamp(1.25rem, 3vw, 3rem);
   --rd-item-gap: 0.3rem;
   --rd-tree-py: 0.43rem;
 
@@ -759,12 +757,15 @@ select.rd-input {
     color var(--rd-ease);
 }
 
-/* A badge on a feed with unread articles — or on the row the reader is in — carries the accent, so
-   the eye lands on what is waiting without every quiet feed shouting. */
-.rd-tree-link.is-unread .rd-count,
+/* Reserve the solid accent badge for the selected scope. */
+.rd-tree-link.is-unread .rd-count {
+  background: transparent;
+  color: var(--fd-ink-2);
+}
+
 .rd-tree-link.is-active .rd-count {
-  background: var(--fd-soft);
-  color: var(--fd-accent);
+  background: var(--fd-accent);
+  color: var(--fd-accent-ink);
 }
 
 .rd-star {
@@ -818,13 +819,10 @@ select.rd-input {
 
 .rd-dot {
   display: inline-block;
-  width: 0.45rem;
-  height: 0.45rem;
+  width: 0.4rem;
+  height: 0.4rem;
   border-radius: 50%;
   background: var(--fd-accent);
-  /* A quiet halo marks the row as unread at a glance without forty pulsing dots competing for the
-     eye. Static, so a long list costs nothing to paint. */
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fd-accent) 16%, transparent);
   flex: 0 0 auto;
 }
 
@@ -835,10 +833,10 @@ select.rd-input {
 .rd-top {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0 0.6rem;
+  gap: 0.6rem;
+  padding: 0 1.35rem 0 1rem;
   border-bottom: 1px solid var(--fd-line);
-  background-color: var(--fd-side);
+  background-color: var(--fd-surface);
   background-image: var(--rd-sheen);
 }
 
@@ -858,8 +856,8 @@ select.rd-input {
 }
 
 .brand-mark {
-  width: 1.15rem;
-  height: 1.32rem;
+  width: 1.4rem;
+  height: 1.6rem;
   display: block;
 }
 
@@ -872,9 +870,8 @@ select.rd-input {
 }
 
 .rd-brand-name {
-  font-weight: 700;
-  font-size: 1rem;
-  letter-spacing: -0.01em;
+  font: 700 1.25rem/1.2 var(--rd-prose-font);
+  letter-spacing: -0.045em;
 }
 
 .rd-search {
@@ -889,25 +886,25 @@ select.rd-input {
 
 .rd-search > i {
   position: absolute;
-  left: 0.6rem;
-  color: var(--fd-field);
-  font-size: 1rem;
+  left: 0.9rem;
+  color: var(--fd-muted);
+  font-size: 1.05rem;
   pointer-events: none;
 }
 
 .rd-search input {
   width: 100%;
-  padding: 0.4rem 0.7rem 0.4rem 2rem;
+  padding: 0.5rem 0.7rem 0.5rem 2.45rem;
   border: 1px solid var(--fd-line);
-  border-radius: var(--rd-radius-pill);
-  background: var(--fd-surface);
+  border-radius: var(--rd-radius);
+  background: var(--fd-side);
   color: var(--fd-ink);
   font: inherit;
-  font-size: 0.875rem;
+  font-size: 0.925rem;
 }
 
 .rd-search input::placeholder {
-  color: var(--fd-field);
+  color: var(--fd-muted);
 }
 
 .rd-search input:focus {
@@ -923,10 +920,8 @@ select.rd-input {
 .rd-top-actions {
   display: flex;
   align-items: center;
-  gap: 0.15rem;
+  gap: 0.45rem;
   margin-left: auto;
-  padding-left: 0.45rem;
-  border-left: 1px solid var(--fd-line);
 }
 
 /* Icon-only controls that make no sense on touch (keyboard help). */
@@ -1231,15 +1226,18 @@ i.is-spinning,
   flex-direction: column;
   min-height: 0;
   flex: 1;
-  padding: 0.6rem 0.5rem;
-  gap: 0.5rem;
+  padding: 1.15rem 0.7rem 0.8rem 1rem;
+  gap: 0.45rem;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
 
 .rd-add {
-  min-height: 2.5rem;
+  min-height: 2.65rem;
+  margin-bottom: 0.55rem;
+  font-weight: 600;
+  font-size: 0.9375rem;
   box-shadow: var(--rd-shadow-1);
   justify-content: center;
   width: 100%;
@@ -1249,14 +1247,14 @@ i.is-spinning,
   display: flex;
   align-items: center;
   gap: 0.1rem;
-  margin-top: 0.4rem;
+  margin-top: 0.85rem;
   padding: 0 0.25rem;
 }
 
 .rd-nav-heading {
   margin-right: auto;
   color: var(--fd-muted);
-  font-size: 0.72rem;
+  font-size: 0.68rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1283,8 +1281,8 @@ i.is-spinning,
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: var(--rd-tree-py) 0.5rem;
+  gap: 0.6rem;
+  padding: var(--rd-tree-py) 0.625rem;
   border-radius: var(--rd-radius-sm);
   color: var(--fd-ink-2);
   font-size: 0.9rem;
@@ -1345,9 +1343,9 @@ i.is-spinning,
 
 .rd-favicon {
   flex: 0 0 auto;
-  width: 1rem;
-  height: 1rem;
-  border-radius: 3px;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 5px;
   object-fit: contain;
 }
 
@@ -1405,8 +1403,16 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
   display: none;
 }
 
-.rd-tree-link.is-error .rd-tree-label {
+.rd-tree-link.is-error .rd-tree-label::after {
+  content: '!' / '';
+  display: inline-block;
+  margin-left: 0.4rem;
+  width: 0.875rem;
+  text-align: center;
   color: var(--fd-danger);
+  border: 1px solid;
+  border-radius: 50%;
+  font: 700 0.7rem/0.75rem var(--rd-ui-font);
 }
 
 .rd-nav-empty {
@@ -1447,44 +1453,166 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
 }
 
 .rd-list-head {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.65rem var(--rd-item-px) 0.85rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   border-bottom: 1px solid var(--fd-line);
-  background: var(--fd-bg);
+  background: var(--fd-surface);
 }
 
 .rd-list-title-row {
+  grid-column: 1 / -1;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.75rem;
   min-width: 0;
+  padding: 1.1rem var(--rd-item-px);
+  background: linear-gradient(105deg, var(--fd-bg) 30%, color-mix(in srgb, var(--fd-soft) 74%, var(--fd-bg)));
+  border-bottom: 1px solid var(--fd-line);
+}
+
+/* Continue the sign-in coastline at the edge of the masthead. The title and
+   illustration have separate space, including for long feed names. */
+.rd-list-title-row::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(46%, 22rem);
+  background: url('./coast.svg') right 35% / cover no-repeat;
+  mask-image: linear-gradient(90deg, transparent, black 35%);
+  pointer-events: none;
+}
+
+html[data-bs-theme='dark'] .rd-list-title-row::after {
+  filter: brightness(0.65) saturate(0.84);
+}
+
+html[data-theme='kanagawa'] .rd-list-title-row::after {
+  filter: hue-rotate(195deg) brightness(0.7) saturate(0.7);
+}
+
+.rd-list-heading {
+  min-width: 0;
+  max-width: max(55%, calc(100% - 22rem));
+}
+
+.rd-dateline {
+  color: var(--fd-accent);
+  font-weight: 650;
+  text-transform: uppercase;
+  font-size: 0.73rem;
+  letter-spacing: 0.11em;
+  margin-bottom: 0.2rem;
 }
 
 .rd-list-title {
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
+  font: 650 2.075rem/1.28 var(--rd-prose-font);
+  letter-spacing: -0.035em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.rd-list-tools {
+.rd-list-tools,
+.rd-list-actions {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
-  flex-wrap: wrap;
 }
 
-.rd-list-title-row > .rd-btn {
-  flex: none;
-  margin-left: auto;
+.rd-list-tools {
+  gap: 0.75rem;
+  padding-left: var(--rd-item-px);
+  --btn-group-flex-wrap: nowrap;
+  --btn-group-border: 1px solid var(--fd-line);
+  --btn-group-bg: var(--fd-bg);
+  --btn-group-btn-padding: 0.28rem 0.7rem;
+  --btn-group-btn-active-color: var(--fd-ink);
 }
 
-.rd-list-title-row .rd-mark-menu {
+.rd-show {
+  margin-right: auto;
+  --btn-group-padding: 0;
+  --btn-group-gap: 1.25rem;
+  --btn-group-border: 0;
+  --btn-group-bg: transparent;
+  --btn-group-btn-padding: 0 0.15rem;
+  --btn-group-btn-font-size: 0.95rem;
+  --btn-group-btn-active-color: var(--fd-accent);
+  --btn-group-btn-active-bg: transparent;
+  --btn-group-btn-radius: 0;
+}
+
+.rd-show button {
+  height: 3.45rem;
+  font-weight: 600;
+}
+
+.rd-app .rd-list-head .rd-show.button-group button[aria-checked='true'] {
+  box-shadow: inset 0 -3px var(--fd-accent);
+}
+
+.rd-show button:focus-visible {
+  outline-offset: -2px;
+}
+
+.rd-list-actions {
+  gap: 0.15rem;
+  margin-inline: 1rem var(--rd-item-px);
+  border-left: 1px solid var(--fd-line);
+  padding-left: 0.7rem;
+}
+
+.rd-list-actions .rd-btn {
+  min-height: 2.25rem;
   padding-inline: 0.5rem;
+  color: var(--fd-ink-2);
+  white-space: nowrap;
+}
+
+.rd-list-actions .rd-btn i {
+  font-size: 1.05rem;
+}
+
+.rd-sort-picker {
+  display: none;
+  position: relative;
+  align-items: center;
+  min-width: 0;
+  gap: 0.4rem;
+  padding: 0.45rem;
+  font-size: 0.875rem;
+  font-weight: 550;
+  white-space: nowrap;
+  border-radius: var(--rd-radius-sm);
+  color: var(--fd-ink-2);
+}
+
+.rd-sort-picker span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rd-sort-picker:hover {
+  background: var(--fd-hover);
+}
+
+.rd-sort-picker:focus-within {
+  outline: 2px solid var(--fd-focus);
+}
+
+.rd-sort-picker i {
+  font-size: 1.05rem;
+}
+
+.rd-sort-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font: inherit;
 }
 
 .rd-list-body {
@@ -1535,11 +1663,11 @@ li.rd-folder:not(.is-open) > .rd-tree--nested {
 }
 
 .rd-item:hover {
-  background: var(--fd-hover);
+  background: color-mix(in srgb, var(--fd-hover) 62%, var(--fd-surface));
 }
 
 .rd-item.is-selected {
-  background: var(--fd-soft);
+  background: color-mix(in srgb, var(--fd-soft) 78%, var(--fd-surface));
 }
 
 .rd-item.is-selected::before {
@@ -1624,8 +1752,9 @@ img.rd-item-media {
 
 .rd-item-title {
   color: var(--fd-ink);
-  font-size: 1.0625rem;
+  font-size: 1.125rem;
   font-weight: 650;
+  letter-spacing: -0.012em;
   flex: none;
   height: 1.35rem;
   line-height: 1.35rem;
@@ -1634,7 +1763,7 @@ img.rd-item-media {
   text-overflow: ellipsis;
 }
 
-.rd-item.is-read .rd-item-title {
+.rd-item.is-read:not(.is-selected) .rd-item-title {
   color: var(--fd-muted);
   font-weight: 500;
 }
@@ -1664,6 +1793,8 @@ img.rd-item-media {
 }
 
 .rd-list-empty {
+  flex: 1;
+  overflow: auto;
   padding: 2.5rem 1.25rem;
   color: var(--fd-muted);
   text-align: center;
@@ -1698,6 +1829,7 @@ html[data-rd-density='sikisik'] {
    ========================================================================== */
 
 .rd-read {
+  container: reader / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1715,15 +1847,20 @@ html[data-rd-density='sikisik'] {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.2rem;
-  padding: 0.3rem 0.6rem;
+  padding: 0.5rem 0.95rem;
   border-bottom: 1px solid var(--fd-line);
-  background: var(--fd-side);
+  background: var(--fd-surface);
 }
 
 .rd-read-bar-spacer {
   flex: 1 1 auto;
 }
 
+.rd-extra-actions {
+  display: contents;
+}
+
+.rd-read-more,
 .rd-back {
   display: none;
 }
@@ -1794,7 +1931,7 @@ html[data-rd-focus='acik'] .rd-focus-btn .ri-fullscreen-exit-line {
 .rd-article {
   max-width: var(--rd-read-max);
   margin: 0 auto;
-  padding: 1.6rem 1.5rem 4rem;
+  padding: 2.25rem 1.75rem 4rem;
 }
 
 .rd-article-head {
@@ -1807,7 +1944,7 @@ html[data-rd-focus='acik'] .rd-focus-btn .ri-fullscreen-exit-line {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  margin-bottom: 0.7rem;
+  margin-bottom: 0.9rem;
   padding: 0.22rem 0.65rem;
   border-radius: var(--rd-radius-pill);
   background: var(--fd-soft);
@@ -1833,12 +1970,13 @@ html[data-rd-focus='acik'] .rd-focus-btn .ri-fullscreen-exit-line {
 
 .rd-article-title {
   font-family: var(--rd-prose-font);
-  font-size: calc(var(--rd-prose-size) * 1.55);
+  font-size: calc(var(--rd-prose-size) * 1.7);
+  text-wrap: balance;
   font-weight: 700;
   line-height: 1.22;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.025em;
   color: var(--fd-ink);
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.85rem;
   overflow-wrap: break-word;
 }
 
@@ -2786,7 +2924,7 @@ html[data-bs-theme='dark'] .rd-auth-field .rd-input {
 .rd-skeleton-article {
   max-width: var(--rd-read-max);
   margin: 0 auto;
-  padding: 1.6rem 1.5rem 4rem;
+  padding: 2.25rem 1.75rem 4rem;
 }
 
 .rd-skeleton-kicker {
@@ -2824,7 +2962,7 @@ html[data-bs-theme='dark'] .rd-auth-field .rd-input {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 0.5rem;
 }
 
@@ -2849,9 +2987,9 @@ html[data-bs-theme='dark'] .rd-auth-field .rd-input {
 }
 
 .rd-empty-title {
-  color: var(--fd-ink-2);
-  font-size: 0.95rem;
-  font-weight: 600;
+  color: var(--fd-ink);
+  font: 600 1.35rem/1.35 var(--rd-prose-font);
+  letter-spacing: -0.02em;
 }
 
 .rd-empty-actions {
@@ -3234,7 +3372,7 @@ li.rd-folder.is-open > .rd-tree--nested {
 }
 
 /* A faint accent spine previews the row under the pointer; the selected row keeps the full one. */
-.rd-item:hover::before {
+.rd-item:not(.is-selected):hover::before {
   background: color-mix(in srgb, var(--fd-accent) 30%, transparent);
 }
 
@@ -3302,7 +3440,7 @@ dialog::backdrop {
   flex: 0 0 auto;
   width: 2.2rem;
   height: 2.2rem;
-  margin: 0.15rem 0.75rem 0 0;
+  margin: 0.15rem 0.85rem 0 0;
   border-radius: var(--rd-radius-sm);
   background: var(--fd-side);
 }
@@ -3449,6 +3587,10 @@ dialog::backdrop {
 }
 
 @media (max-width: 900px) {
+  :root {
+    --rd-top-h: 3.5rem;
+  }
+
   .rd-app,
   .rd-app:not(.is-reading) {
     grid-template-columns: minmax(0, 1fr);
@@ -3528,19 +3670,6 @@ dialog::backdrop {
     display: inline-flex;
   }
 
-  /* The reading toolbar carries a dozen icon actions; on a phone they cannot share one row without
-     the last few sliding off-screen where no thumb can reach them. Let the bar wrap and drop the
-     spacer that only exists to push the two groups apart on a wide screen, so every action stays
-     visible and tappable. */
-  .rd-read-bar {
-    gap: 0.15rem;
-    padding: 0.35rem 0.5rem;
-  }
-
-  .rd-read-bar-spacer {
-    display: none;
-  }
-
   .rd-article,
   .rd-skeleton-article {
     padding: 1.1rem 1rem 3rem;
@@ -3555,45 +3684,142 @@ dialog::backdrop {
   }
 }
 
-/* The list can be a narrow column even on a wide display. Keep the filter and
-   direction together and give the translated sort labels a full row. */
-@container (max-width: 36rem) {
-  .rd-list-head,
-  .rd-item {
-    --rd-item-px: 0.75rem;
+/* Use one row for the frequent reading actions, even in a narrow desktop pane. */
+@container reader (max-width: 35rem) {
+  .rd-read-bar {
+    padding: 0.25rem 0.35rem;
+    gap: 0;
+    justify-content: space-between;
   }
 
-  .rd-list-head {
-    padding-block: 0.45rem 0.6rem;
+  .rd-read-bar .rd-icon-btn,
+  .rd-app .rd-read-bar .rd-icon-btn[data-sms-action] {
+    width: min(2.75rem, 12cqi);
+    height: 2.75rem;
+  }
+
+  .rd-read-bar-spacer,
+  .rd-read-bar .rd-bar-div,
+  .rd-extra-actions {
+    display: none;
+  }
+
+  .rd-read-bar .rd-read-more {
+    display: inline-flex;
+  }
+
+  .rd-read-more[aria-expanded='true'] {
+    background: var(--fd-soft);
+    color: var(--fd-accent);
+  }
+
+  .rd-extra-actions.is-open {
+    display: flex;
+    flex-basis: 100%;
+    justify-content: space-evenly;
+    border-top: 1px solid var(--fd-line);
+    padding-top: 0.25rem;
+    margin-top: 0.25rem;
+  }
+
+  .rd-article-byline > * + *::before {
+    content: none;
+  }
+
+  .rd-article-author {
+    flex-basis: 100%;
+    font-weight: 600;
+  }
+
+  .rd-article-title {
+    font-size: calc(var(--rd-prose-size) * 1.45);
+  }
+}
+
+/* A compact list or a reading column gives the space back to the articles. */
+:is(html[data-rd-density='sikisik'], .rd-app.is-reading) .rd-list-title-row {
+  padding-block: 0.65rem;
+  background: var(--fd-surface);
+  border-bottom: 0;
+}
+
+:is(html[data-rd-density='sikisik'], .rd-app.is-reading) .rd-list-heading {
+  max-width: 100%;
+}
+
+:is(html[data-rd-density='sikisik'], .rd-app.is-reading) .rd-list-title {
+  font-size: 1.4rem;
+}
+
+:is(html[data-rd-density='sikisik'], .rd-app.is-reading) .rd-dateline,
+:is(html[data-rd-density='sikisik'], .rd-app.is-reading) .rd-list-title-row::after {
+  display: none;
+}
+
+@container (max-width: 57rem) {
+  .rd-list-tools :is(.rd-sort, .rd-order) {
+    --btn-group-display: none;
+  }
+
+  .rd-sort-picker {
+    display: inline-flex;
+  }
+}
+
+@container (max-width: 41rem) {
+  .rd-list-head,
+  .rd-item {
+    --rd-item-px: 0.95rem;
+  }
+
+  .rd-list-title-row {
+    padding-block: 0.85rem;
+  }
+
+  .rd-list-title-row::after {
+    max-width: 16rem;
   }
 
   .rd-list-title {
-    font-size: 1.125rem;
+    font-size: 1.5rem;
   }
 
-  .rd-list-title-row > .rd-btn {
-    padding-inline: 0.5rem;
+  .rd-dateline {
+    font-size: 0.64rem;
+    letter-spacing: 0.06em;
   }
 
   .rd-list-tools {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0.4rem;
-    --btn-group-btn-padding: 0.3rem 0.45rem;
+    gap: 0.25rem;
   }
 
-  .rd-sort {
-    order: 1;
-    grid-column: 1 / -1;
+  .rd-show {
+    --btn-group-gap: 0.85rem;
+    --btn-group-btn-font-size: 0.875rem;
   }
 
-  .rd-list-tools [role='radiogroup'] {
-    flex: 1;
+  .rd-show button {
+    height: 3rem;
   }
 
-  .rd-list-tools button {
-    flex: 1 0 auto;
+  .rd-list-actions {
+    margin-inline: 0.25rem 0.5rem;
+    padding-left: 0.25rem;
+    gap: 0;
+  }
+
+  .rd-list-actions > .rd-btn span {
+    display: none;
+  }
+
+  .rd-list-actions .rd-btn {
     justify-content: center;
+    min-width: 2.25rem;
+    padding-inline: 0.35rem;
+  }
+
+  .rd-sort-picker {
+    gap: 0.15rem;
   }
 
   .rd-item-avatar {
@@ -3647,12 +3873,28 @@ dialog::backdrop {
 }
 
 @container (max-width: 25rem) {
-  .rd-list-title-row > .rd-btn span {
-    display: none;
+  .rd-list-title {
+    font-size: 1.325rem;
   }
 
-  .rd-list-title-row > .rd-btn {
-    font-size: 1.1rem;
+  html:lang(tr) .rd-sort-picker span {
+    display: none;
+  }
+}
+
+@container (max-width: 23rem) {
+  .rd-list-tools {
+    padding-left: 0.65rem;
+  }
+
+  .rd-show {
+    --btn-group-gap: 0.4rem;
+    --btn-group-btn-gap: 0.15rem;
+  }
+
+  .rd-sort-picker span,
+  .rd-sort-picker .ri-arrow-down-s-line {
+    display: none;
   }
 }
 
@@ -3675,6 +3917,7 @@ dialog::backdrop {
   }
 
   .rd-search input {
+    text-overflow: ellipsis;
     font-size: 1rem;
   }
 

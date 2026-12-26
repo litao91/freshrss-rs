@@ -202,13 +202,13 @@ export function toggleOrder(): void {
  * Sorting by title ascending is what a person means by "by title"; the same is not true of the date
  * sorts, where newest first is the default and oldest first is the deliberate choice.
  */
-export function setSort(sort: SortKey): void {
-  if (view.sort === sort) {
+export function setSort(sort: SortKey, order?: Order): void {
+  if (view.sort === sort && !order) {
     toggleOrder();
     return;
   }
   view.sort = sort;
-  view.order = sort === 'title' || sort === 'feed' ? 'asc' : 'desc';
+  view.order = order ?? (sort === 'title' || sort === 'feed' ? 'asc' : 'desc');
   view.selectedEntryId = null;
   persistView();
 }

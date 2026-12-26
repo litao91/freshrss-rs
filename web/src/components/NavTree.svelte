@@ -231,7 +231,7 @@
                         <span
                           class="rd-favicon rd-favicon--letter"
                           style:background={feed.favicon.color}
-                        style:color={contrastInk(feed.favicon.color)}
+                          style:color={contrastInk(feed.favicon.color)}
                           aria-hidden="true"
                         >
                           {feed.favicon.letter}
@@ -270,6 +270,7 @@
               class="rd-tree-link"
               class:is-active={isActive(view.scope, oScope)}
               class:is-unread={feed.unread > 0}
+              class:is-error={feed.error > 0 || feed.muted}
               href={scopeHref(oScope)}
               title={t('nav.notInFolder')}
               onclick={(e) => go(e, oScope)}
@@ -284,6 +285,7 @@
                 <span
                   class="rd-favicon rd-favicon--letter"
                   style:background={feed.favicon.color}
+                  style:color={contrastInk(feed.favicon.color)}
                   aria-hidden="true"
                 >
                   {feed.favicon.letter}
